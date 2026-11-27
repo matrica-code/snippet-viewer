@@ -147,6 +147,65 @@ Resolution rules:
 A full working example (manifest + two extra source files) lives in
 [`example/`](example/index.html).
 
+### 6. Display options
+
+Four attributes change how a snippet is drawn without re-fetching it:
+
+```html
+<!-- No filename bar, for embedding in a page that already says what this is.
+     The copy button floats in the corner and appears on hover. -->
+<snippet-viewer snippet="counter@Counter.tsx" no-header></snippet-viewer>
+
+<!-- Fade the top and bottom edges (or fade="top" / fade="bottom") so the snippet
+     reads as an excerpt of a larger file. Fade also hides the header. -->
+<snippet-viewer snippet="counter@Counter.tsx" fade></snippet-viewer>
+
+<!-- Number lines as they are in the source file, gaps included. -->
+<snippet-viewer snippet="wiring@AutosaveService.java" line-numbers="file"></snippet-viewer>
+
+<!-- Spotlight lines 3-5 and 12; the rest is dimmed. Overrides the extractor's spotlight. -->
+<snippet-viewer snippet="wiring@AutosaveService.java" spotlight="3-5, 12"></snippet-viewer>
+```
+
+- **`line-numbers`**: `snippet` (default) numbers the snippet 1..n. `file` uses
+  the line numbers the extractor recorded from the source file. Lines it
+  dropped (ignored blocks, marker lines) show as a jump in the numbers, and the
+  blank line joining two [additive segments](extractor/README.md#additive-snippets)
+  shows `⋮`. `none` hides the number column. A snippet without recorded line
+  numbers (an older `snippets.json`) falls back to `snippet` numbering.
+- **`spotlight`**: the extractor writes spotlight ranges from
+  `extract-code spotlight start` / `end` markers (see the
+  [extractor docs](extractor/README.md#spotlight)). The attribute replaces them
+  for one viewer; `spotlight="none"` turns them off.
+- `no-header`, `fade` and `line-numbers` can also be set on a
+  `<snippet-provider>` to apply to every viewer inside it. A viewer's own
+  attribute wins, so `fade="none"` opts one viewer out of a provider's fade.
+
+Two CSS custom properties tune the look, set on the element or any ancestor:
+`--snippet-dim-opacity` (default `0.35`) and `--snippet-fade-size` (default `3em`).
+
+## Snippet JSON Format
+
+Each value in `snippets.json` is either the code as a string, or the object the
+extractor writes:
+
+```json
+{
+  "hello-world@example.ts": "function helloWorld() {}",
+  "wiring@AutosaveService.java": {
+    "code": "public class AutosaveService {\n  ...",
+    "lines": [[14, 2], [17, 1], [19, 3]],
+    "spotlight": [[3, 3], [7, 9]]
+  }
+}
+```
+
+- `lines`: `[firstSourceLine, count]` runs mapping each code line to its line in
+  the source file; `[null, 1]` is the unnumbered blank line between additive
+  segments.
+- `spotlight` (optional): 1-based, inclusive `[from, to]` ranges of the
+  snippet's own lines.
+
 ## Snippet Key Format
 
 Keys follow the pattern: `name@filename.ext`
@@ -170,6 +229,11 @@ Examples:
 | `snippet`      | Key to look up in the JSON file                                       |
 | `snippet-host` | Base URL where `snippets.json` is located                            |
 | `source`       | Named source to fetch from (see [Named Sources](#5-multiple-snippet-files-with-named-sources)); takes precedence over `snippet-host` |
+| `theme`        | Prism theme name or stylesheet URL for this viewer                    |
+| `no-header`    | Hide the filename bar; the copy button floats in the corner           |
+| `fade`         | Fade the edges: bare or `both`, `top`, `bottom`, or `none`. Implies `no-header` |
+| `line-numbers` | `snippet` (default), `file`, or `none`                                 |
+| `spotlight`    | Line ranges to spotlight (`3-5, 12`), or `none`; overrides the extractor's |
 
 ### `<snippet-provider>`
 
@@ -177,6 +241,7 @@ Examples:
 | -------------- | ------------------------------------------------------------------------ |
 | `snippet-host` | Shared base URL for all child `<snippet-viewer>` elements                |
 | `source`       | Shared named source for all child `<snippet-viewer>` elements            |
+| `no-header`, `fade`, `line-numbers` | Defaults for child viewers; a viewer's own attribute wins |
 
 ### JavaScript API
 

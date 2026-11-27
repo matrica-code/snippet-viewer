@@ -16,9 +16,17 @@ import { extractFromSource } from "./extractSnippets.mjs";
 
 const here = path.dirname(url.fileURLToPath(import.meta.url));
 
-// Extract a single source string and return the snippets map.
-function extract(source, ext, basename = `Fixture${ext}`) {
+// Extract a single source string and return the full entries map
+// ({ code, lines, spotlight? } per key).
+function extractEntries(source, ext, basename = `Fixture${ext}`) {
   return extractFromSource(source, ext, {}, basename);
+}
+
+// Extract a single source string and return the snippets map as key -> code.
+function extract(source, ext, basename = `Fixture${ext}`) {
+  return Object.fromEntries(
+    Object.entries(extractEntries(source, ext, basename)).map(([k, v]) => [k, v.code]),
+  );
 }
 
 // Convenience: the sole snippet value, asserting exactly one was produced.
@@ -1203,12 +1211,12 @@ test("smoke fixtures produce the expected snippet set", () => {
     ],
   );
   // No snippet may carry a stray marker directive.
-  for (const [key, value] of Object.entries(snippets)) {
-    assert.doesNotMatch(value, /extract-code/, `${key} leaked a marker directive`);
+  for (const [key, { code }] of Object.entries(snippets)) {
+    assert.doesNotMatch(code, /extract-code/, `${key} leaked a marker directive`);
   }
   // The planted secret must never survive the ignore marker.
-  for (const value of Object.values(snippets)) {
-    assert.doesNotMatch(value, /sk-do-not-leak/);
+  for (const { code } of Object.values(snippets)) {
+    assert.doesNotMatch(code, /sk-do-not-leak/);
   }
 });
 
@@ -1243,7 +1251,7 @@ function assertWroteSnippets(result, cwd, out) {
   assert.equal(result.status, 0, `stderr: ${result.stderr}`);
   assert.match(result.stdout, /^extracted 1 snippet\(s\) from 1 file\(s\) -> /);
   const written = JSON.parse(fs.readFileSync(path.join(cwd, out), "utf8"));
-  assert.deepEqual(written, { "widget@Thing.ts": "const widget = 1;" });
+  assert.deepEqual(written, { "widget@Thing.ts": { code: "const widget = 1;", lines: [[2, 1]] } });
 }
 
 test("CLI: runs when invoked through an npm-style bin symlink", () => {
@@ -1290,4 +1298,287 @@ test("CLI: importing the module without CLI arguments stays silent", () => {
   assert.equal(result.status, 0, `stderr: ${result.stderr}`);
   assert.equal(result.stdout.trim(), "function");
   assert.equal(result.stderr, "");
+});
+
+// ---------------------------------------------------------------------------
+// Line metadata: every snippet records where its lines came from, as
+// [firstSourceLine, count] runs ([null, 1] for an additive-segment separator).
+// ---------------------------------------------------------------------------
+function onlyEntry(source, ext, basename) {
+  const entries = extractEntries(source, ext, basename);
+  const keys = Object.keys(entries);
+  assert.equal(keys.length, 1, `expected exactly one snippet, got: ${keys.join(", ")}`);
+  return entries[keys[0]];
+}
+
+test("lines: a contiguous snippet is one run starting at its source line", () => {
+  const src = [
+    `const before = 0;`,
+    ``,
+    `// extract-code fn`,
+    `function add(a, b) {`,
+    `  return a + b;`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, `function add(a, b) {\n  return a + b;\n}`);
+  assert.deepEqual(entry.lines, [[4, 3]]);
+  assert.equal(entry.spotlight, undefined);
+});
+
+test("lines: an ignored block leaves a gap in the numbering", () => {
+  const src = [
+    `// extract-code fn`,         // 1
+    `function run() {`,           // 2
+    `  // extract-code ignore start`, // 3
+    `  setup();`,                 // 4
+    `  more();`,                  // 5
+    `  // extract-code ignore end`,   // 6
+    `  go();`,                    // 7
+    `}`,                          // 8
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, `function run() {\n  go();\n}`);
+  assert.deepEqual(entry.lines, [[2, 1], [7, 2]]);
+});
+
+test("lines: a member's marker line inside a container is skipped in the numbering", () => {
+  const src = [
+    `// extract-code cls`,    // 1
+    `class A {`,              // 2
+    `  // extract-code m`,    // 3
+    `  m() { return 1; }`,    // 4
+    `}`,                      // 5
+    ``,
+  ].join("\n");
+  const entries = extractEntries(src, ".ts");
+  assert.deepEqual(entries["cls@Fixture.ts"].lines, [[2, 1], [4, 2]]);
+  assert.deepEqual(entries["m@Fixture.ts"].lines, [[4, 1]]);
+});
+
+test("lines: additive segments are joined by an unnumbered separator", () => {
+  const src = [
+    `// extract-code wifi`,       // 1
+    `#include <WiFi.h>`,          // 2
+    `#include <stdio.h>`,         // 3
+    ``,                           // 4
+    `// extract-code wifi`,       // 5
+    `void connect() {`,           // 6
+    `  begin();`,                 // 7
+    `}`,                          // 8
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".c", "main.c");
+  assert.equal(entry.code, `#include <WiFi.h>\n\nvoid connect() {\n  begin();\n}`);
+  assert.deepEqual(entry.lines, [[2, 1], [null, 1], [6, 3]]);
+});
+
+test("lines: a whole-file snippet numbers every kept line of the file", () => {
+  const src = [
+    `// extract-code all`,        // 1
+    `import { a } from "a";`,     // 2
+    `const b = a;`,               // 3
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, `import { a } from "a";\nconst b = a;\n`);
+  assert.deepEqual(entry.lines, [[2, 2]]);
+});
+
+test("lines: the run count always matches the snippet's line count", () => {
+  const snippets = {};
+  const dir = path.join(here, "..", ".github", "smoke-test", "fixtures");
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else extractFromSource(fs.readFileSync(p, "utf8"), path.extname(p), snippets, e.name);
+    }
+  };
+  walk(dir);
+  for (const [key, { code, lines }] of Object.entries(snippets)) {
+    const count = code.replace(/\n$/, "").split("\n").length;
+    const total = lines.reduce((sum, [, n]) => sum + n, 0);
+    assert.equal(total, count, `${key}: ${total} numbered lines for ${count} code lines`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Spotlight: `spotlight start` / `spotlight end` mark output lines to emphasize,
+// emitted as 1-based inclusive [from, to] ranges of the snippet's own lines.
+// ---------------------------------------------------------------------------
+const SPOT_CLASS = [
+  `// extract-code svc`,                  // 1
+  `class Service {`,                      // 2
+  `  // extract-code spotlight start`,    // 3
+  `  private store: Store;`,              // 4
+  `  // extract-code spotlight end`,      // 5
+  `  name = "svc";`,                      // 6
+  ``,                                     // 7
+  `  // extract-code spotlight start`,    // 8
+  `  constructor(store: Store) {`,        // 9
+  `    this.store = store;`,              // 10
+  `  }`,                                  // 11
+  `  // extract-code spotlight end`,      // 12
+  ``,                                     // 13
+  `  run() {}`,                           // 14
+  `}`,                                    // 15
+  ``,
+].join("\n");
+
+test("spotlight: blocks become ranges of the snippet's own lines", () => {
+  const entry = onlyEntry(SPOT_CLASS, ".ts");
+  assert.equal(
+    entry.code,
+    [
+      `class Service {`,
+      `  private store: Store;`,
+      `  name = "svc";`,
+      ``,
+      `  constructor(store: Store) {`,
+      `    this.store = store;`,
+      `  }`,
+      ``,
+      `  run() {}`,
+      `}`,
+    ].join("\n"),
+  );
+  assert.deepEqual(entry.spotlight, [[2, 2], [5, 7]]);
+  assert.doesNotMatch(entry.code, /spotlight/);
+});
+
+test("spotlight: a scoped block applies only to the snippets it names", () => {
+  const src = [
+    `// extract-code a`,
+    `// extract-code b`,
+    `class C {`,
+    `  // extract-code spotlight start a`,
+    `  x = 1;`,
+    `  // extract-code spotlight end a`,
+    `  y = 2;`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entries = extractEntries(src, ".ts");
+  assert.deepEqual(entries["a@Fixture.ts"].spotlight, [[2, 2]]);
+  assert.equal(entries["b@Fixture.ts"].spotlight, undefined);
+});
+
+test("spotlight: a block may name several snippets", () => {
+  const src = [
+    `// extract-code a`,
+    `// extract-code b`,
+    `// extract-code c`,
+    `class C {`,
+    `  // extract-code spotlight start a, c`,
+    `  x = 1;`,
+    `  // extract-code spotlight end a, c`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entries = extractEntries(src, ".ts");
+  assert.deepEqual(entries["a@Fixture.ts"].spotlight, [[2, 2]]);
+  assert.equal(entries["b@Fixture.ts"].spotlight, undefined);
+  assert.deepEqual(entries["c@Fixture.ts"].spotlight, [[2, 2]]);
+});
+
+test("spotlight: ranges follow the output when ignored lines precede them", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code ignore start`,
+    `  hidden();`,
+    `  // extract-code ignore end`,
+    `  // extract-code spotlight start`,
+    `  shown();`,
+    `  // extract-code spotlight end`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, `function f() {\n  shown();\n}`);
+  assert.deepEqual(entry.spotlight, [[2, 2]]);
+});
+
+test("spotlight: works across additive segments", () => {
+  const src = [
+    `// extract-code s`,
+    `const a = 1;`,
+    ``,
+    `const skip = 0;`,
+    ``,
+    `// extract-code s`,
+    `function g() {`,
+    `  // extract-code spotlight start`,
+    `  return a;`,
+    `  // extract-code spotlight end`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, `const a = 1;\n\nfunction g() {\n  return a;\n}`);
+  assert.deepEqual(entry.spotlight, [[4, 4]]);
+});
+
+test("spotlight: XML comment form", () => {
+  const src = [
+    `<!-- extract-code deps -->`,
+    `<dependencies>`,
+    `  <!-- extract-code spotlight start -->`,
+    `  <dependency>junit</dependency>`,
+    `  <!-- extract-code spotlight end -->`,
+    `  <dependency>other</dependency>`,
+    `</dependencies>`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".xml", "pom.xml");
+  assert.deepEqual(entry.spotlight, [[2, 2]]);
+});
+
+test("spotlight: an unterminated start runs to the end of the snippet, with a warning", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  a();`,
+    `  // extract-code spotlight start`,
+    `  b();`,
+    `}`,
+    ``,
+  ].join("\n");
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (msg) => warnings.push(msg);
+  try {
+    assert.deepEqual(onlyEntry(src, ".ts").spotlight, [[3, 4]]);
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /unterminated `extract-code spotlight start`/);
+});
+
+test("spotlight: an end with no start and a bare `spotlight` are warned and skipped", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight end`,
+    `  // extract-code spotlight`,
+    `  a();`,
+    `}`,
+    ``,
+  ].join("\n");
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (msg) => warnings.push(msg);
+  let entries;
+  try {
+    entries = extractEntries(src, ".ts");
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.deepEqual(Object.keys(entries), ["fn@Fixture.ts"], "`spotlight` must not mint a snippet");
+  assert.equal(entries["fn@Fixture.ts"].spotlight, undefined);
+  assert.equal(warnings.length, 2);
 });

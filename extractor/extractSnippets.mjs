@@ -22,6 +22,14 @@
 //                                     for a run of loose lines the AST won't bundle
 //   // extract-code ignore start a, b / ignore end a, b
 //                                  -> same, scoped to snippets a and b
+//   // extract-code spotlight start [a, b] / spotlight end [a, b]
+//                                  -> mark the lines between as spotlit (in every
+//                                     enclosing snippet, or only in a and b); the
+//                                     viewer dims the rest
+//
+// Output: each `<name>@<basename>` maps to { code, lines, spotlight? } —
+// `lines` gives each code line's source line number as [start, count] runs,
+// `spotlight` gives 1-based inclusive [from, to] ranges of code lines.
 //
 //   In XML the same directives are written as comments: <!-- extract-code <name> -->
 //
@@ -241,6 +249,9 @@ function parseScope(text) {
 //   extract-code ignore a, b       -> { kind: "ignore", names: Set{a,b} } (scoped)
 //   extract-code ignore start [a, b] -> { kind: "ignore-start", names }  (block open)
 //   extract-code ignore end   [a, b] -> { kind: "ignore-end", names }    (block close)
+//   extract-code spotlight start [a, b] -> { kind: "spotlight-start", names }
+//   extract-code spotlight end   [a, b] -> { kind: "spotlight-end", names }
+//   extract-code spotlight [a, b]       -> { kind: "spotlight", names } (unsupported; warned)
 function classifyMarker(commentText) {
   const after = (commentText.split(MARKER)[1] ?? "")
     .replace(/(?:\*\/|-->)\s*$/, "") // trailing block-comment / XML-comment close
@@ -248,17 +259,17 @@ function classifyMarker(commentText) {
     .trim();
   const [head, ...rest] = after.split(/\s+/);
   const tail = rest.join(" ").trim();
-  if (head === "ignore") {
-    // `ignore start` / `ignore end` open and close a *block* ignore; anything
-    // else after `ignore` is a scope list applying to the next node.
+  if (head === "ignore" || head === "spotlight") {
+    // `<head> start` / `<head> end` open and close a *block*; anything else
+    // after `ignore` is a scope list applying to the next node.
     const [sub, ...subRest] = rest;
     if (sub === "start" || sub === "end") {
       return {
-        kind: sub === "start" ? "ignore-start" : "ignore-end",
+        kind: `${head}-${sub}`,
         names: parseScope(subRest.join(" ")),
       };
     }
-    return { kind: "ignore", names: parseScope(tail) };
+    return { kind: head, names: parseScope(tail) };
   }
   if (head === "end") return { kind: "end", name: tail };
   return { kind: "start", name: after };
@@ -388,25 +399,148 @@ function parseSnippetName(commentText) {
   return classifyMarker(commentText).name ?? "";
 }
 
-// Drop any whole line that is itself an extract-code marker directive. A marker
-// is a tool instruction, not documentation — it must never surface in a
-// rendered snippet, including when a container snippet encloses a member's
-// marker (e.g. a class snippet that wraps its method markers).
-const MARKER_LINE_RE = new RegExp(
-  String.raw`^[ \t]*(?:\/\/|\/\*|<!--)[ \t]*${MARKER}\b.*(?:\r?\n|$)`,
-  "gm",
-);
-function stripMarkerLines(text) {
-  return text.replace(MARKER_LINE_RE, "");
+// ---------------------------------------------------------------------------
+// Line records
+//
+// A snippet is assembled as an array of { t, n, off } records rather than one
+// string: `t` is the line's text, `n` its 1-based line number in the source
+// file (null for the blank separator between additive segments) and `off` the
+// source offset the line starts at (used to splice out ignore ranges). Every
+// transform — ignore splicing, marker stripping, blank-run collapsing,
+// re-indenting, trimming — maps records to records, so each output line still
+// knows where it came from. That is what lets the viewer number lines relative
+// to the file, gaps included, and place spotlight ranges.
+// ---------------------------------------------------------------------------
+
+// Offset of every line start in `source` (line i starts at starts[i]).
+function lineStartsOf(source) {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\n") starts.push(i + 1);
+  }
+  return starts;
 }
 
-// Index in a stack of unclosed `ignore start` markers that an `ignore end`
-// closes: the nearest one with an identical scope list, else the nearest one at
-// all (-1 when the stack is empty).
+// 1-based number of the line containing `offset`.
+function lineAt(starts, offset) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
+// source[from, to) as line records.
+function sliceLines(source, starts, from, to) {
+  const first = lineAt(starts, from);
+  let off = from;
+  return source
+    .slice(from, to)
+    .split("\n")
+    .map((t, i) => {
+      const record = { t, n: first + i, off };
+      off += t.length + 1;
+      return record;
+    });
+}
+
+// A whole line that is itself an extract-code marker directive. A marker is a
+// tool instruction, not documentation — such lines are dropped from every
+// snippet, including when a container snippet encloses a member's marker (e.g.
+// a class snippet that wraps its method markers).
+const MARKER_LINE = new RegExp(
+  String.raw`^[ \t]*(?:\/\/|\/\*|<!--)[ \t]*${MARKER}\b`,
+);
+const BLANK_LINE = /^[ \t]*$/;
+
+// Collapse every run of two or more blank lines to a single empty one — the
+// record form of replacing /\n[ \t]*\n(?:[ \t]*\n)+/g with "\n\n". That regex
+// needs a newline before the run and after each blank line it consumes, so the
+// first line never starts a run and a blank last line is never consumed.
+function collapseBlankRuns(lines) {
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (i === 0 || !BLANK_LINE.test(lines[i].t)) {
+      out.push(lines[i++]);
+      continue;
+    }
+    let j = i;
+    while (j + 1 < lines.length && BLANK_LINE.test(lines[j + 1].t)) j++;
+    const last = lines.length - 1;
+    const consumed = j === last ? j - i : j - i + 1;
+    if (consumed >= 2) {
+      out.push({ ...lines[i], t: "" });
+      if (j === last) out.push(lines[j]);
+    } else {
+      for (let k = i; k <= j; k++) out.push(lines[k]);
+    }
+    i = j + 1;
+  }
+  return out;
+}
+
+// The record form of String#trimEnd on the joined text.
+function trimEndLines(lines) {
+  const out = lines.slice();
+  while (out.length && out[out.length - 1].t.trim() === "") out.pop();
+  if (out.length) {
+    const last = out[out.length - 1];
+    out[out.length - 1] = { ...last, t: last.t.trimEnd() };
+  }
+  return out;
+}
+
+// Compress per-line source numbers into [start, count] runs of consecutive
+// lines. An unnumbered line (an additive-segment separator) is [null, 1].
+function lineRuns(lines) {
+  const runs = [];
+  for (const { n } of lines) {
+    const last = runs[runs.length - 1];
+    if (last && n != null && last[0] != null && last[0] + last[1] === n) {
+      last[1]++;
+    } else {
+      runs.push([n ?? null, 1]);
+    }
+  }
+  return runs;
+}
+
+// 1-based, inclusive [from, to] ranges of output lines whose source line falls
+// inside one of `spots` (source-line ranges already scoped to this snippet).
+function spotlightRanges(lines, spots) {
+  const ranges = [];
+  lines.forEach(({ n }, i) => {
+    if (n == null || !spots.some(([from, to]) => n >= from && n <= to)) return;
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] === i) last[1] = i + 1;
+    else ranges.push([i + 1, i + 1]);
+  });
+  return ranges;
+}
+
+// The emitted value for one snippet: its code plus the metadata the viewer
+// uses for file-relative line numbers and spotlighting.
+function snippetEntry(lines, spots, trailingNewline = false) {
+  const entry = {
+    code: lines.map((l) => l.t).join("\n") + (trailingNewline ? "\n" : ""),
+    lines: lineRuns(lines),
+  };
+  const spotlight = spotlightRanges(lines, spots);
+  if (spotlight.length) entry.spotlight = spotlight;
+  return entry;
+}
+
+// Index in a stack of unclosed `<ignore|spotlight> start` markers that an
+// `... end` closes: the nearest one with an identical scope list, else the
+// nearest one at all (-1 when the stack is empty).
 function scopeKey(names) {
   return names ? [...names].sort().join(",") : "";
 }
-function matchOpenIgnore(open, names) {
+function matchOpenBlock(open, names) {
   if (names) {
     const key = scopeKey(names);
     for (let i = open.length - 1; i >= 0; i--) {
@@ -494,7 +628,7 @@ function extractFromSource(source, ext, snippets, basename) {
       // Pair with the nearest unclosed start carrying the same scope list; a
       // scope-less `ignore end` (or one that matches nothing) closes the nearest
       // unclosed start, so nesting behaves like brackets.
-      const idx = matchOpenIgnore(openIgnores, m.names);
+      const idx = matchOpenBlock(openIgnores, m.names);
       if (idx < 0) {
         console.warn(
           `warning: ${basename}: \`${MARKER} ignore end\` with no open \`ignore start\` — skipped`,
@@ -524,13 +658,58 @@ function extractFromSource(source, ext, snippets, basename) {
     ignoreRanges.push({ s, e, names: start.names, open: true });
   }
 
+  // Spotlight blocks: `spotlight start` ... `spotlight end`, paired like block
+  // ignores, recorded as inclusive *source* line ranges. They are mapped onto
+  // each snippet's output lines once the snippet is assembled, so ignores,
+  // re-indenting and segment joins can't knock them out of place.
+  const lineStarts = lineStartsOf(source);
+  const spotRanges = [];
+  const openSpots = [];
+  for (const m of markers) {
+    if (m.kind === "spotlight") {
+      console.warn(
+        `warning: ${basename}: \`${MARKER} spotlight\` needs \`start\` or \`end\` — skipped`,
+      );
+    } else if (m.kind === "spotlight-start") {
+      openSpots.push(m);
+    } else if (m.kind === "spotlight-end") {
+      const idx = matchOpenBlock(openSpots, m.names);
+      if (idx < 0) {
+        console.warn(
+          `warning: ${basename}: \`${MARKER} spotlight end\` with no open \`spotlight start\` — skipped`,
+        );
+        continue;
+      }
+      const [start] = openSpots.splice(idx, 1);
+      spotRanges.push({
+        from: lineAt(lineStarts, start.comment.startIndex),
+        to: lineAt(lineStarts, m.comment.endIndex),
+        names: start.names,
+      });
+    }
+  }
+  for (const start of openSpots) {
+    console.warn(
+      `warning: ${basename}: unterminated \`${MARKER} spotlight start\` — spotlighting to end of file`,
+    );
+    spotRanges.push({
+      from: lineAt(lineStarts, start.comment.startIndex),
+      to: lineStarts.length,
+      names: start.names,
+    });
+  }
+  const spotsFor = (name) =>
+    spotRanges
+      .filter(({ names }) => names == null || names.has(name))
+      .map(({ from, to }) => [from, to]);
+
   // Pass 2: emit named snippets. Segments accumulate per key so a reused name
   // concatenates instead of the last marker winning.
   const segments = new Map();
-  const addSegment = (key, text) => {
-    const parts = segments.get(key) ?? [];
-    parts.push(text);
-    segments.set(key, parts);
+  const addSegment = (key, name, lines) => {
+    const entry = segments.get(key) ?? { name, parts: [] };
+    entry.parts.push(lines);
+    segments.set(key, entry);
   };
 
   for (const m of markers) {
@@ -565,7 +744,10 @@ function extractFromSource(source, ext, snippets, basename) {
       starts.length === 1 &&
       cfg.wholeFile.includes(unit.type)
     ) {
-      snippets[key] = stripMarkerLines(source).trimEnd() + "\n";
+      const whole = sliceLines(source, lineStarts, 0, source.length).filter(
+        ({ t }) => !MARKER_LINE.test(t),
+      );
+      snippets[key] = snippetEntry(trimEndLines(whole), spotsFor(name), true);
       continue;
     }
 
@@ -589,7 +771,7 @@ function extractFromSource(source, ext, snippets, basename) {
 
     // Slice the unit's span, then splice out any nested ignores that apply to
     // this snippet (scoped ignores only strip from their named targets).
-    let text = source.slice(unit.segStart, endIndex);
+    let lines = sliceLines(source, lineStarts, unit.segStart, endIndex);
     const inner = ignoreRanges
       // A closed ignore must sit wholly inside the snippet; an `open` one (an
       // unterminated `ignore start`) runs past the end, so it clips to it.
@@ -599,21 +781,24 @@ function extractFromSource(source, ext, snippets, basename) {
           (open || e <= endIndex) &&
           (names == null || names.has(name)),
       )
-      .map(({ s, e }) => ({ s, e: Math.min(e, endIndex) }))
-      .sort((a, b) => b.s - a.s); // descending so earlier splices don't shift later offsets
-    for (const { s, e } of inner) {
-      text = text.slice(0, s - unit.segStart) + text.slice(e - unit.segStart);
+      .map(({ s, e }) => ({ s, e: Math.min(e, endIndex) }));
+    // Ignore ranges are whole lines (line-expanded), so a range removes exactly
+    // the lines that start inside it. Overlapping or nested ranges remove their
+    // union.
+    if (inner.length) {
+      lines = lines.filter(
+        ({ off }) => !inner.some(({ s, e }) => off >= s && off < e),
+      );
     }
 
     // Removing lines must not leave a pile of blank ones behind: when this
     // snippet actually lost content (an ignore splice, or a member's marker
     // line), collapse any run of blank lines to a single one. Snippets that lost
     // nothing are left byte-for-byte as they appear in the source.
-    const before = text;
-    text = stripMarkerLines(text);
-    if (inner.length || text !== before) {
-      text = text.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n");
-    }
+    const unmarked = lines.filter(({ t }) => !MARKER_LINE.test(t));
+    const lostMarkers = unmarked.length !== lines.length;
+    lines = unmarked;
+    if (inner.length || lostMarkers) lines = collapseBlankRuns(lines);
 
     // Re-indent to column 0, matching jscodeshift's toSource() output: the first
     // line already starts at the node, but continuation lines keep their in-source
@@ -625,23 +810,25 @@ function extractFromSource(source, ext, snippets, basename) {
     )
       baseCol++;
     if (baseCol > 0) {
-      text = text
-        .split("\n")
-        .map((line, i) =>
-          i === 0
-            ? line
-            : line.replace(new RegExp(`^[ \\t]{0,${baseCol}}`), ""),
-        )
-        .join("\n");
+      const indent = new RegExp(`^[ \\t]{0,${baseCol}}`);
+      lines = lines.map((line, i) =>
+        i === 0 ? line : { ...line, t: line.t.replace(indent, "") },
+      );
     }
 
-    addSegment(key, text.trimEnd());
+    addSegment(key, name, trimEndLines(lines));
   }
 
   // Join an additive snippet's segments with a blank line: they come from
   // discontiguous regions of the file, and the gap reads as that discontinuity.
-  for (const [key, parts] of segments) {
-    snippets[key] = parts.filter((t) => t.trim()).join("\n\n");
+  // The separator has no source line, so it carries no line number.
+  for (const [key, { name, parts }] of segments) {
+    const joined = [];
+    for (const part of parts.filter((p) => p.length)) {
+      if (joined.length) joined.push({ t: "", n: null, off: -1 });
+      joined.push(...part);
+    }
+    snippets[key] = snippetEntry(joined, spotsFor(name));
   }
 
   return snippets;

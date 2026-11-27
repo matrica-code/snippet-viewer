@@ -17,7 +17,12 @@ registered — see [Developing the extractor](#developing-the-extractor)).
 // extract-code ignore a, b  // strip it only from snippets a and b
 // extract-code ignore start // strip everything up to the matching `ignore end`
 // extract-code ignore end   //   ...(both accept the same `a, b` scope list)
+// extract-code spotlight start [a, b] // emphasize lines up to the matching
+// extract-code spotlight end   [a, b] //   `spotlight end` (see Spotlight)
 ```
+
+`end`, `ignore` and `spotlight` are directives, so they can't be used as snippet
+names.
 
 Reusing one `<name>` on several markers in a file is **additive** — the pieces
 concatenate into a single snippet. See [Additive snippets](#additive-snippets).
@@ -210,6 +215,79 @@ Details worth knowing:
 - Because `start` and `end` are the block keywords, a snippet literally named
   `start` or `end` can't be used as a scope name in the one-line
   `extract-code ignore <names>` form.
+
+### Spotlight
+
+To emphasize part of a snippet without cutting the rest, bracket it with
+`spotlight start` / `spotlight end`. The viewer draws spotlit lines normally and
+dims everything else, so the reader keeps the context:
+
+```java
+// extract-code wiring
+// extract-code scheduling
+public class AutosaveService {
+
+    // extract-code spotlight start wiring
+    private final DocumentStore store;
+    // extract-code spotlight end wiring
+    private final ScheduledExecutorService timer = /* ... */;
+
+    // extract-code spotlight start wiring
+    public AutosaveService(DocumentStore store) {
+        this.store = store;
+    }
+    // extract-code spotlight end wiring
+
+    public void start(Duration every) {
+        // extract-code spotlight start scheduling
+        timer.scheduleAtFixedRate(this::save, /* ... */);
+        // extract-code spotlight end scheduling
+    }
+}
+```
+
+`wiring` spotlights the field and the constructor; `scheduling`, from the same
+class, spotlights the timer call.
+
+- The scope list works as it does for `ignore`: no names spotlights the block in
+  every snippet that contains it; `spotlight start a, b` only in `a` and `b`.
+  Close a scoped block with the same list.
+- A snippet can have any number of spotlight blocks, across additive segments
+  too.
+- Spotlight ranges are worked out after ignores, re-indenting and segment joins,
+  so they always land on the right output lines.
+- An unterminated `spotlight start` runs to the end of the file, with a warning.
+  A `spotlight end` with no open start, or a bare `spotlight` with neither
+  `start` nor `end`, is warned about and skipped.
+
+A page can override or switch off a snippet's spotlight with the viewer's
+`spotlight` attribute.
+
+## Output
+
+`snippets.json` maps each `name@file` key to an entry:
+
+```json
+{
+  "wiring@AutosaveService.java": {
+    "code": "public class AutosaveService {\n ...",
+    "lines": [[14, 2], [17, 1], [19, 3]],
+    "spotlight": [[3, 3], [7, 9]]
+  }
+}
+```
+
+- `code`: the snippet text.
+- `lines`: where each line of `code` came from, as `[firstSourceLine, count]`
+  runs. Gaps between runs are source lines the snippet leaves out (ignored
+  blocks, marker lines). `[null, 1]` is the blank line inserted between additive
+  segments, which has no source line. The viewer uses this for
+  `line-numbers="file"`.
+- `spotlight` (only when the snippet has one): 1-based, inclusive `[from, to]`
+  ranges of lines in `code`.
+
+The viewer also accepts a bare code string as a value, so a `snippets.json`
+written by an older extractor keeps rendering.
 
 ## Ways to run it
 

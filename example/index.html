@@ -390,7 +390,84 @@ void setup() {
       ></snippet-viewer>
     </div>
 
-    <!-- Section 6: Mixed sources -->
+    <!-- Section 6: Display options -->
+    <div class="section">
+      <h2>Spotlight, File Line Numbers, Fade</h2>
+      <p>
+        <code>// extract-code spotlight start [names]</code> …
+        <code>// extract-code spotlight end [names]</code> marks the lines to
+        emphasize; the rest of the snippet stays visible but dimmed. One class
+        in <code>AutosaveService.java</code> backs two snippets that spotlight
+        different parts.
+      </p>
+      <pre
+        style="
+          background: #1d1f21;
+          color: #c5c8c6;
+          padding: 1rem;
+          border-radius: 6px;
+          overflow-x: auto;
+        "
+      ><code>// extract-code wiring
+// extract-code scheduling
+public class AutosaveService {
+
+    // extract-code spotlight start wiring
+    private final DocumentStore store;
+    // extract-code spotlight end wiring
+    ...
+    // extract-code spotlight start wiring
+    public AutosaveService(DocumentStore store) {
+        this.store = store;
+    }
+    // extract-code spotlight end wiring</code></pre>
+
+      <p>
+        <code>wiring</code> with <code>line-numbers="file"</code> — numbers are
+        the lines in <code>AutosaveService.java</code>, so they skip the marker
+        lines and the ignored <code>debugDump()</code>:
+      </p>
+      <snippet-viewer
+        source="features"
+        snippet="wiring@AutosaveService.java"
+        line-numbers="file"
+      ></snippet-viewer>
+
+      <p>
+        <code>scheduling</code> with <code>fade</code> (which also hides the
+        header) — it reads as an excerpt of a larger file:
+      </p>
+      <snippet-viewer
+        source="features"
+        snippet="scheduling@AutosaveService.java"
+        line-numbers="file"
+        fade
+      ></snippet-viewer>
+
+      <p>
+        <code>no-header</code> with <code>line-numbers="none"</code>, and a
+        page-chosen <code>spotlight="3-5"</code> overriding the extractor's:
+      </p>
+      <snippet-viewer
+        source="features"
+        snippet="detail@Example.java"
+        no-header
+        line-numbers="none"
+        spotlight="3-5"
+      ></snippet-viewer>
+
+      <p>
+        Additive segments in file numbering — the separator between segments is
+        drawn as <code>⋮</code>:
+      </p>
+      <snippet-viewer
+        source="features"
+        snippet="wifi-connect@WifiSketch.ino"
+        line-numbers="file"
+      ></snippet-viewer>
+    </div>
+
+    <!-- Section 7: Mixed sources -->
     <div class="section">
       <h2>Override Default Host</h2>
       <p>

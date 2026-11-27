@@ -1,7 +1,165 @@
 {
-  "overview@Example.java": "public class ExampleClass {\n\n    public void basic(Map<String, String> store) {\n        store.put(\"greeting\", \"hello\");\n    }\n\n}",
-  "detail@Example.java": "public class ExampleClass {\n\n    public void basic(Map<String, String> store) {\n        store.put(\"greeting\", \"hello\");\n    }\n\n    public void advanced(Map<String, Integer> store) {\n        store.merge(\"visits\", 1, Integer::sum);\n    }\n}",
-  "data-storage@Example.java": "service.set(\"org.group\", \"key\", \"value\");\nString val = service.get(\"org.group\", \"key\");",
-  "wifi-connect@WifiSketch.ino": "#include <WiFi.h>\n\n#define WIFI_SSID \"my-network\"\n#define WIFI_PASS \"my-passphrase\"\n\nvoid connectWifi() {\n  WiFi.begin(WIFI_SSID, WIFI_PASS);\n  while (WiFi.status() != WL_CONNECTED) {\n    delay(500);\n  }\n}",
-  "sketch-setup@WifiSketch.ino": "void setup() {\n  connectWifi();\n  digitalWrite(LED_BUILTIN, HIGH);\n}"
+  "wiring@AutosaveService.java": {
+    "code": "public class AutosaveService {\n\n    private final DocumentStore store;\n    private final ScheduledExecutorService timer =\n        Executors.newSingleThreadScheduledExecutor();\n\n    public AutosaveService(DocumentStore store) {\n        this.store = store;\n    }\n\n    public void start(Duration every) {\n        timer.scheduleAtFixedRate(\n            this::save, every.toMillis(), every.toMillis(), TimeUnit.MILLISECONDS);\n    }\n\n    private void save() {\n        store.flushDirty();\n    }\n}",
+    "lines": [
+      [
+        14,
+        2
+      ],
+      [
+        17,
+        1
+      ],
+      [
+        19,
+        3
+      ],
+      [
+        23,
+        3
+      ],
+      [
+        27,
+        2
+      ],
+      [
+        30,
+        2
+      ],
+      [
+        33,
+        2
+      ],
+      [
+        40,
+        4
+      ]
+    ],
+    "spotlight": [
+      [
+        3,
+        3
+      ],
+      [
+        7,
+        9
+      ]
+    ]
+  },
+  "scheduling@AutosaveService.java": {
+    "code": "public class AutosaveService {\n\n    private final DocumentStore store;\n    private final ScheduledExecutorService timer =\n        Executors.newSingleThreadScheduledExecutor();\n\n    public AutosaveService(DocumentStore store) {\n        this.store = store;\n    }\n\n    public void start(Duration every) {\n        timer.scheduleAtFixedRate(\n            this::save, every.toMillis(), every.toMillis(), TimeUnit.MILLISECONDS);\n    }\n\n    private void save() {\n        store.flushDirty();\n    }\n}",
+    "lines": [
+      [
+        14,
+        2
+      ],
+      [
+        17,
+        1
+      ],
+      [
+        19,
+        3
+      ],
+      [
+        23,
+        3
+      ],
+      [
+        27,
+        2
+      ],
+      [
+        30,
+        2
+      ],
+      [
+        33,
+        2
+      ],
+      [
+        40,
+        4
+      ]
+    ],
+    "spotlight": [
+      [
+        12,
+        13
+      ]
+    ]
+  },
+  "overview@Example.java": {
+    "code": "public class ExampleClass {\n\n    public void basic(Map<String, String> store) {\n        store.put(\"greeting\", \"hello\");\n    }\n\n}",
+    "lines": [
+      [
+        10,
+        6
+      ],
+      [
+        20,
+        1
+      ]
+    ]
+  },
+  "detail@Example.java": {
+    "code": "public class ExampleClass {\n\n    public void basic(Map<String, String> store) {\n        store.put(\"greeting\", \"hello\");\n    }\n\n    public void advanced(Map<String, Integer> store) {\n        store.merge(\"visits\", 1, Integer::sum);\n    }\n}",
+    "lines": [
+      [
+        10,
+        6
+      ],
+      [
+        17,
+        4
+      ]
+    ]
+  },
+  "data-storage@Example.java": {
+    "code": "service.set(\"org.group\", \"key\", \"value\");\nString val = service.get(\"org.group\", \"key\");",
+    "lines": [
+      [
+        27,
+        2
+      ]
+    ]
+  },
+  "wifi-connect@WifiSketch.ino": {
+    "code": "#include <WiFi.h>\n\n#define WIFI_SSID \"my-network\"\n#define WIFI_PASS \"my-passphrase\"\n\nvoid connectWifi() {\n  WiFi.begin(WIFI_SSID, WIFI_PASS);\n  while (WiFi.status() != WL_CONNECTED) {\n    delay(500);\n  }\n}",
+    "lines": [
+      [
+        9,
+        1
+      ],
+      [
+        null,
+        1
+      ],
+      [
+        13,
+        2
+      ],
+      [
+        null,
+        1
+      ],
+      [
+        20,
+        6
+      ]
+    ]
+  },
+  "sketch-setup@WifiSketch.ino": {
+    "code": "void setup() {\n  connectWifi();\n  digitalWrite(LED_BUILTIN, HIGH);\n}",
+    "lines": [
+      [
+        31,
+        1
+      ],
+      [
+        39,
+        3
+      ]
+    ]
+  }
 }

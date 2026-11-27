@@ -14,10 +14,13 @@ MODE="${2:?usage: validate.sh <snippets.json> <ts|java|cpp|xml|all>}"
 test -f "$FILE" || { echo "❌ $FILE was not produced"; exit 1; }
 jq -e . "$FILE" >/dev/null || { echo "❌ $FILE is not valid JSON"; exit 1; }
 
+# A snippet value is { code, lines, spotlight? }; older files hold a bare string.
+CODE_OF='def code_of: if type == "object" then .code else . end; '
+
 fail=0
 assert_key() { # <key> <substring that must appear in its value>
   local key="$1" needle="$2" val
-  val=$(jq -r --arg k "$key" '.[$k] // ""' "$FILE")
+  val=$(jq -r --arg k "$key" "$CODE_OF"' (.[$k] // "") | code_of' "$FILE")
   if [ -z "$val" ]; then
     echo "❌ missing snippet: $key"; fail=1; return
   fi
@@ -76,7 +79,7 @@ else
 fi
 
 echo "── marker directives stripped ───────────────"
-if jq -r '.[]' "$FILE" | grep -qF "extract-code"; then
+if jq -r "$CODE_OF"'.[] | code_of' "$FILE" | grep -qF "extract-code"; then
   echo "❌ a snippet leaked a raw 'extract-code' marker directive"; fail=1
 else
   echo "✅ no marker directives leaked into any snippet"

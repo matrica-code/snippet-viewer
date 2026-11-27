@@ -301,46 +301,40 @@
       const script = document.createElement("script");
       script.src = `${PRISM_CDN}/prism.min.js`;
       script.onload = () => {
-        // Load line numbers plugin
-        const lineNumbersPlugin = document.createElement("script");
-        lineNumbersPlugin.src = `${PRISM_CDN}/plugins/line-numbers/prism-line-numbers.min.js`;
-        lineNumbersPlugin.onload = () => {
-          // Load additional language components
-          const languages = [
-            "typescript",
-            "jsx",
-            "tsx",
-            "bash",
-            "json",
-            "yaml",
-            "python",
-            "java",
-            "c",
-            "cpp",
-            "arduino",
-          ];
-          let loadedCount = 0;
+        // Load additional language components. (Line numbers are drawn by the
+        // viewer itself — see renderRows — so no Prism plugins are needed.)
+        const languages = [
+          "typescript",
+          "jsx",
+          "tsx",
+          "bash",
+          "json",
+          "yaml",
+          "python",
+          "java",
+          "c",
+          "cpp",
+          "arduino",
+        ];
+        let loadedCount = 0;
 
-          languages.forEach((lang) => {
-            const langScript = document.createElement("script");
-            langScript.src = `${PRISM_CDN}/components/prism-${lang}.min.js`;
-            // Dynamically inserted scripts are async by default and run in
-            // arrival order. Prism components extend grammars registered by
-            // earlier components (tsx needs jsx and typescript), so force
-            // execution in the list order above.
-            langScript.async = false;
-            langScript.onload = langScript.onerror = () => {
-              loadedCount++;
-              if (loadedCount === languages.length) {
-                prismReady = true;
-                resolve(global.Prism);
-              }
-            };
-            document.head.appendChild(langScript);
-          });
-        };
-        lineNumbersPlugin.onerror = reject;
-        document.head.appendChild(lineNumbersPlugin);
+        languages.forEach((lang) => {
+          const langScript = document.createElement("script");
+          langScript.src = `${PRISM_CDN}/components/prism-${lang}.min.js`;
+          // Dynamically inserted scripts are async by default and run in
+          // arrival order. Prism components extend grammars registered by
+          // earlier components (tsx needs jsx and typescript), so force
+          // execution in the list order above.
+          langScript.async = false;
+          langScript.onload = langScript.onerror = () => {
+            loadedCount++;
+            if (loadedCount === languages.length) {
+              prismReady = true;
+              resolve(global.Prism);
+            }
+          };
+          document.head.appendChild(langScript);
+        });
       };
       script.onerror = reject;
       document.head.appendChild(script);
@@ -349,25 +343,144 @@
     return prismLoading;
   }
 
-  // Highlight `codeElement` as `language` if Prism knows that grammar. When it
-  // doesn't, the element keeps the plain text already set on it — but say so,
-  // because a missing grammar is a loader bug, not a normal state.
-  function highlightWith(Prism, codeElement, language, label) {
-    if (!Prism) return false;
-    if (Prism.languages[language]) {
-      // Use highlightElement instead of highlight to trigger plugins
-      Prism.highlightElement(codeElement);
-      return true;
-    }
+  // Highlight `code` as `language` and return Prism's HTML, or null when Prism
+  // has no grammar for it (the caller keeps the plain text it already shows).
+  // Say so when the grammar is missing: that is a loader bug, not a normal state.
+  function highlightToHtml(Prism, code, language, label) {
+    if (!Prism) return null;
+    const grammar = Prism.languages[language];
+    if (grammar) return Prism.highlight(code, grammar, language);
     console.warn(
       `snippet-viewer: no Prism grammar registered for "${language}" (${label}); rendering as plain text`,
     );
-    return false;
+    return null;
   }
+
+  function escapeHtml(text) {
+    return text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Per-line rendering
+  //
+  // The viewer draws every line itself — number column, gaps, spotlight — rather
+  // than leaning on Prism's line-numbers plugin, which can only count up from a
+  // fixed start and has no notion of dimming.
+  // ---------------------------------------------------------------------------
+
+  // A snippets.json value is either the code string (older files) or the
+  // extractor's { code, lines, spotlight } entry. Anything else is unusable.
+  function normalizeEntry(value) {
+    if (typeof value === "string") return { code: value };
+    if (value && typeof value.code === "string") return value;
+    return null;
+  }
+
+  // The code's lines, ignoring the single trailing newline a whole-file
+  // snippet ends with.
+  function codeLines(code) {
+    return code.replace(/\n$/, "").split("\n");
+  }
+
+  // Split highlighted HTML into one well-formed HTML string per line. A token
+  // can span lines (a block comment, a template string), so each line closes the
+  // tags still open at its end and the next line reopens them.
+  function splitHighlightedLines(html) {
+    const lines = [];
+    const open = []; // [{ tag: "<span ...>", name: "span" }] in effect
+    let current = "";
+    const re = /<(\/?)([a-zA-Z][\w-]*)[^>]*>|\n|[^<\n]+/g;
+    let m;
+    const closeAll = () =>
+      open.map(({ name }) => `</${name}>`).reverse().join("");
+    while ((m = re.exec(html))) {
+      const token = m[0];
+      if (token === "\n") {
+        lines.push(current + closeAll());
+        current = open.map(({ tag }) => tag).join("");
+      } else {
+        if (m[2]) {
+          if (m[1]) open.pop();
+          else open.push({ tag: token, name: m[2] });
+        }
+        current += token;
+      }
+    }
+    lines.push(current + closeAll());
+    return lines;
+  }
+
+  // Gutter label for each of `count` lines. "snippet" numbers 1..n. "file" uses
+  // the extractor's [firstSourceLine, count] runs, where an unnumbered run
+  // ([null, n], an additive-segment separator) yields null. Without runs, or
+  // with runs that don't cover exactly `count` lines, fall back to 1..n: a
+  // wrong file line number is worse than a relative one.
+  function lineLabels(entry, mode, count) {
+    const relative = Array.from({ length: count }, (_, i) => i + 1);
+    if (mode !== "file" || !Array.isArray(entry.lines)) return relative;
+    const labels = [];
+    for (const [start, n] of entry.lines) {
+      for (let i = 0; i < n; i++) labels.push(start == null ? null : start + i);
+    }
+    return labels.length === count ? labels : relative;
+  }
+
+  // Parse a spotlight attribute ("3-5, 12") into [[3, 5], [12, 12]]. "none"
+  // (or "off") yields [] to switch an extractor-supplied spotlight off.
+  function parseLineRanges(text) {
+    if (/^\s*(none|off)\s*$/i.test(text)) return [];
+    const ranges = [];
+    for (const part of text.split(",")) {
+      const m = /^\s*(\d+)\s*(?:-\s*(\d+))?\s*$/.exec(part);
+      if (!m) continue;
+      const from = Number(m[1]);
+      const to = m[2] ? Number(m[2]) : from;
+      ranges.push([Math.min(from, to), Math.max(from, to)]);
+    }
+    return ranges;
+  }
+
+  // The set of 1-based spotlit lines, or null when nothing is spotlit (so no
+  // line is dimmed).
+  function spotlightSet(ranges) {
+    if (!Array.isArray(ranges) || !ranges.length) return null;
+    const set = new Set();
+    for (const [from, to] of ranges) {
+      for (let n = from; n <= to; n++) set.add(n);
+    }
+    return set;
+  }
+
+  // One block per line: an optional gutter cell and the line's code. A null
+  // label is an unnumbered separator, drawn as ⋮. Gaps within a segment
+  // (ignored or marker lines) show only as a jump in the numbers: marking each
+  // one would flag every stripped marker line.
+  function renderRows(lineHtmls, { labels, spot, gutter }) {
+    return lineHtmls
+      .map((html, i) => {
+        const label = labels[i];
+        const classes = ["line"];
+        if (spot) classes.push(spot.has(i + 1) ? "spot" : "dim");
+        if (label == null) classes.push("sep");
+        const ln = gutter
+          ? `<span class="ln" aria-hidden="true">${label == null ? "⋮" : label}</span>`
+          : "";
+        // An empty line still needs a line box.
+        return `<span class="${classes.join(" ")}">${ln}<span class="lc">${html || " "}</span></span>`;
+      })
+      .join("");
+  }
+
+  // Attributes that change only how a loaded snippet is drawn — no re-fetch.
+  // All but `spotlight` can also be set on an enclosing <snippet-provider>.
+  const DISPLAY_ATTRIBUTES = ["no-header", "fade", "line-numbers", "spotlight"];
 
   class SnippetViewer extends HTMLElement {
     static get observedAttributes() {
-      return ["snippet", "snippet-host", "source", "theme"];
+      return ["snippet", "snippet-host", "source", "theme", ...DISPLAY_ATTRIBUTES];
     }
 
     constructor() {
@@ -375,6 +488,8 @@
       this.attachShadow({ mode: "open" });
       this._rendered = false;
       this._currentCode = "";
+      this._entry = null;
+      this._paintToken = 0;
     }
 
     connectedCallback() {
@@ -391,14 +506,65 @@
         // A theme change only swaps the stylesheet link — re-render the shadow
         // DOM and re-highlight the current code, no re-fetch needed.
         this.render();
-        if (this._currentCode) {
-          this.renderCode(this._currentCode);
+        if (this._entry) {
+          this.renderCode(this._entry);
         } else {
           this.loadSnippet();
         }
+      } else if (DISPLAY_ATTRIBUTES.includes(name)) {
+        this.refreshDisplay();
       } else {
         this.loadSnippet();
       }
+    }
+
+    // Redraw the loaded snippet after a display option changed (here or on the
+    // enclosing provider). A load still in flight picks the options up itself.
+    refreshDisplay() {
+      if (this._rendered && this._entry) this.renderCode(this._entry);
+    }
+
+    // A display option: the viewer's own attribute wins, then the nearest
+    // <snippet-provider>'s. null when neither sets it.
+    _option(name) {
+      if (this.hasAttribute(name)) return this.getAttribute(name);
+      const provider = this.closest("snippet-provider");
+      if (provider && provider.hasAttribute(name)) return provider.getAttribute(name);
+      return null;
+    }
+
+    // "both" | "top" | "bottom", or null for no fade. A bare `fade` is "both";
+    // `fade="none"` lets a viewer opt out of a provider's fade.
+    get fade() {
+      const value = this._option("fade");
+      if (value == null) return null;
+      const v = value.trim().toLowerCase();
+      if (v === "top" || v === "bottom") return v;
+      if (v === "none" || v === "false" || v === "off") return null;
+      return "both";
+    }
+
+    // The header is hidden by `no-header`, and always under a fade: a header on
+    // a faded block would sit there as an island.
+    get headerHidden() {
+      if (this.fade) return true;
+      const value = this._option("no-header");
+      return value != null && value.trim().toLowerCase() !== "false";
+    }
+
+    // "snippet" (1..n, the default) | "file" (source line numbers) | "none".
+    get lineNumbers() {
+      const v = (this._option("line-numbers") || "").trim().toLowerCase();
+      return v === "file" || v === "none" ? v : "snippet";
+    }
+
+    // Spotlit line ranges: the viewer's `spotlight` attribute overrides the
+    // extractor's; `spotlight="none"` turns it off.
+    _spotlightFor(entry) {
+      if (this.hasAttribute("spotlight")) {
+        return parseLineRanges(this.getAttribute("spotlight"));
+      }
+      return entry.spotlight;
     }
 
     get snippet() {
@@ -443,15 +609,21 @@
         }
 
         const snippetData = await fetchSnippetsByUrl(url);
-        const code = snippetData[snippet];
+        const value = snippetData[snippet];
 
-        if (code === undefined) {
+        if (value === undefined) {
           this.renderError(`Snippet "${snippet}" not found`);
           return;
         }
+        const entry = normalizeEntry(value);
+        if (!entry) {
+          this.renderError(`Snippet "${snippet}" is not a code string or { code } entry`);
+          return;
+        }
 
-        this._currentCode = code;
-        this.renderCode(code);
+        this._entry = entry;
+        this._currentCode = entry.code;
+        this.renderCode(entry);
       } catch (error) {
         this.renderError(`Failed to load snippet: ${error.message}`);
       }
@@ -495,7 +667,6 @@
 
       this.shadowRoot.innerHTML = `
         <link rel="stylesheet" href="${themeUrl}">
-        <link rel="stylesheet" href="${PRISM_CDN}/plugins/line-numbers/prism-line-numbers.min.css">
         <style>
           :host {
             display: block;
@@ -549,6 +720,57 @@
             border-color: #22863a;
           }
 
+          /* Header hidden: the copy button floats in the corner, shown on hover. */
+          .container.headerless .header {
+            position: absolute;
+            top: 6px;
+            right: 6px;
+            z-index: 1;
+            padding: 0;
+            border: 0;
+            background: transparent;
+          }
+
+          .container.headerless .filename {
+            display: none;
+          }
+
+          .container.headerless .copy-button {
+            background: rgba(246, 248, 250, 0.92);
+            opacity: 0;
+            transition: opacity 0.15s ease;
+          }
+
+          .container.headerless:hover .copy-button,
+          .container.headerless .copy-button:focus-visible,
+          .container.headerless .copy-button.copied {
+            opacity: 1;
+          }
+
+          /* Fade: the code dissolves into the page at the top and/or bottom, so
+             the box edges go too. A mask (not an overlay) works on any theme. */
+          .container.fade {
+            border: 0;
+            border-radius: 0;
+          }
+
+          .container.fade-both {
+            --fade-mask: linear-gradient(to bottom, transparent 0, #000 var(--snippet-fade-size, 3em), #000 calc(100% - var(--snippet-fade-size, 3em)), transparent 100%);
+          }
+
+          .container.fade-top {
+            --fade-mask: linear-gradient(to bottom, transparent 0, #000 var(--snippet-fade-size, 3em));
+          }
+
+          .container.fade-bottom {
+            --fade-mask: linear-gradient(to top, transparent 0, #000 var(--snippet-fade-size, 3em));
+          }
+
+          .container.fade .code-wrapper {
+            -webkit-mask-image: var(--fade-mask);
+            mask-image: var(--fade-mask);
+          }
+
           .code-wrapper {
             overflow-x: auto;
           }
@@ -562,6 +784,49 @@
             font-family: 'Fira Code', 'Consolas', 'Monaco', monospace;
             font-size: 14px;
             white-space: pre;
+          }
+
+          /* Pin the metrics themes vary, so every line is the same height. */
+          pre[class*="language-"],
+          code[class*="language-"] {
+            font-size: 14px;
+            line-height: 1.5;
+          }
+
+          code[class*="language-"] {
+            display: block;
+          }
+
+          .line {
+            display: flex;
+          }
+
+          .lc {
+            flex: 1 0 auto;
+          }
+
+          .ln {
+            flex: none;
+            width: var(--ln-width, 2ch);
+            padding-right: 0.8em;
+            margin-right: 0.8em;
+            border-right: 1px solid currentColor;
+            text-align: right;
+            opacity: 0.45;
+            user-select: none;
+            -webkit-user-select: none;
+          }
+
+          .line.sep .ln {
+            text-align: center;
+          }
+
+          .line.dim {
+            opacity: var(--snippet-dim-opacity, 0.35);
+          }
+
+          .line.spot .ln {
+            opacity: 0.8;
           }
 
           .error {
@@ -586,13 +851,14 @@
             </button>
           </div>
           <div class="code-wrapper">
-            <pre class="line-numbers"><code></code></pre>
+            <pre><code></code></pre>
           </div>
         </div>
       `;
 
       // Cache all element references once
       this._els = {
+        container: this.shadowRoot.querySelector(".container"),
         header: this.shadowRoot.querySelector(".header"),
         filename: this.shadowRoot.querySelector(".filename"),
         code: this.shadowRoot.querySelector("code"),
@@ -605,9 +871,22 @@
       this._els.copyButton?.addEventListener("click", () => this.copyToClipboard());
     }
 
-    async renderCode(code) {
+    // Container classes for the header and fade options.
+    _applyLayout() {
+      const { container } = this._els;
+      const fade = this.fade;
+      container.classList.toggle("headerless", this.headerHidden);
+      container.classList.toggle("fade", !!fade);
+      for (const side of ["both", "top", "bottom"]) {
+        container.classList.toggle(`fade-${side}`, fade === side);
+      }
+    }
+
+    async renderCode(entry) {
       if (!this._els) this.render();
+      const token = ++this._paintToken;
       const { filename, code: codeElement, pre, copyButton } = this._els;
+      const { code } = entry;
 
       // Extract filename from snippet key (e.g., "counter-model@counter-model.ts" -> "counter-model.ts")
       const filenameText = this.snippet.includes("@")
@@ -619,12 +898,27 @@
       const language = languageMap[ext] || "javascript";
 
       filename.textContent = filenameText;
+      this._applyLayout();
 
-      // Set the code content and classes first (fallback to plain text)
-      codeElement.textContent = code;
-      pre.className = `line-numbers language-${language}`;
+      const plain = codeLines(code);
+      const mode = this.lineNumbers;
+      const labels = lineLabels(entry, mode, plain.length);
+      const digits = Math.max(1, ...labels.map((n) => (n == null ? 1 : String(n).length)));
+      const rowOptions = {
+        labels,
+        spot: spotlightSet(this._spotlightFor(entry)),
+        gutter: mode !== "none",
+      };
+      const paint = (lineHtmls) => {
+        codeElement.innerHTML = renderRows(lineHtmls, rowOptions);
+      };
+
+      // Plain text first, so the snippet shows before Prism has loaded.
+      pre.className = `language-${language}`;
       codeElement.className = `language-${language}`;
-      
+      codeElement.style.setProperty("--ln-width", `${digits}ch`);
+      paint(plain.map(escapeHtml));
+
       // Show copy button
       if (copyButton) {
         copyButton.style.display = "flex";
@@ -633,14 +927,20 @@
       // Try to use Prism for syntax highlighting
       try {
         const Prism = await loadPrism();
-        highlightWith(Prism, codeElement, language, filenameText);
+        // A newer render (another snippet, a changed option) owns the element now.
+        if (token !== this._paintToken) return;
+        const html = highlightToHtml(Prism, code, language, filenameText);
+        if (html != null) paint(splitHighlightedLines(html).slice(0, plain.length));
       } catch {
-        // Fallback to plain text if Prism fails (already set above)
+        // Fallback to plain text if Prism fails (already painted above)
       }
     }
 
     renderError(message) {
       if (!this._els) this.render();
+      this._paintToken++;
+      this._entry = null;
+      this._applyLayout();
       const { filename, code: codeElement, pre, copyButton } = this._els;
 
       filename.textContent = "Error";
@@ -657,6 +957,9 @@
 
     renderLoading() {
       if (!this._els) this.render();
+      this._paintToken++;
+      this._entry = null;
+      this._applyLayout();
       const { filename, code: codeElement, pre, copyButton } = this._els;
 
       filename.textContent = "Loading...";
@@ -671,12 +974,6 @@
         copyButton.style.display = "none";
       }
     }
-
-    escapeHtml(text) {
-      const div = document.createElement("div");
-      div.textContent = text;
-      return div.innerHTML;
-    }
   }
 
   /**
@@ -687,7 +984,7 @@
    */
   class SnippetProvider extends HTMLElement {
     static get observedAttributes() {
-      return ["snippet-host", "source"];
+      return ["snippet-host", "source", ...DISPLAY_ATTRIBUTES];
     }
 
     constructor() {
@@ -722,8 +1019,12 @@
     }
 
     attributeChangedCallback(name, oldValue, newValue) {
-      if (oldValue !== newValue && (name === "snippet-host" || name === "source")) {
+      if (oldValue === newValue) return;
+      if (name === "snippet-host" || name === "source") {
         this.prefetch();
+      } else if (DISPLAY_ATTRIBUTES.includes(name)) {
+        // Viewers read display options from their provider at render time.
+        this.querySelectorAll("snippet-viewer").forEach((v) => v.refreshDisplay?.());
       }
     }
 
@@ -796,7 +1097,14 @@
   // Exposed so a page can warm the Prism cache ahead of first render, and so
   // the loader can be tested outside a browser.
   global.SnippetViewer.loadPrism = loadPrism;
-  global.SnippetViewer.highlightWith = highlightWith;
+  global.SnippetViewer.highlightToHtml = highlightToHtml;
+  // Pure helpers behind the per-line renderer, exposed for tests.
+  global.SnippetViewer.normalizeEntry = normalizeEntry;
+  global.SnippetViewer.splitHighlightedLines = splitHighlightedLines;
+  global.SnippetViewer.lineLabels = lineLabels;
+  global.SnippetViewer.parseLineRanges = parseLineRanges;
+  global.SnippetViewer.spotlightSet = spotlightSet;
+  global.SnippetViewer.renderRows = renderRows;
   global.SnippetViewer.languageMap = languageMap;
   global.SnippetProvider = SnippetProvider;
   global.snippetCache = snippetCache;

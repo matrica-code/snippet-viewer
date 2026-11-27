@@ -215,13 +215,17 @@ public class ThermostatAssembly extends Assembly implements CoreAssembly, Serial
       const viewer = document.createElement("snippet-viewer");
       viewer.setAttribute("snippet-host", `/v/${version}`);
       viewer.setAttribute("snippet", key);
+      // Source-file numbering shows exactly which lines the markers kept.
+      viewer.setAttribute("line-numbers", "file");
       bodyEl.appendChild(viewer);
 
       const details = document.createElement("details");
       const summary = document.createElement("summary");
       summary.textContent = "raw text";
       const pre = document.createElement("pre");
-      pre.textContent = snippets[key];
+      // An entry is { code, lines, spotlight? }: the text, then its metadata.
+      const { code, ...meta } = snippets[key];
+      pre.textContent = `${code}\n\n${JSON.stringify(meta)}`;
       details.appendChild(summary);
       details.appendChild(pre);
       bodyEl.appendChild(details);

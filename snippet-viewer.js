@@ -474,6 +474,33 @@
       .join("");
   }
 
+  // Fade masks. A linear ramp shows a visible edge where it reaches full
+  // opacity, so the ramp follows smoothstep instead: it starts and finishes
+  // flat, and the code dissolves with no edge at either end. Positions scale
+  // with --fade-size.
+  const FADE_MASKS = (() => {
+    const STEPS = 12;
+    const ramp = Array.from({ length: STEPS + 1 }, (_, i) => {
+      const t = i / STEPS;
+      return { t, alpha: +(t * t * (3 - 2 * t)).toFixed(3) };
+    });
+    const fromStart = ramp.map(
+      ({ t, alpha }) => `rgba(0, 0, 0, ${alpha}) calc(var(--fade-size) * ${t.toFixed(3)})`,
+    );
+    const fromEnd = ramp
+      .slice()
+      .reverse()
+      .map(
+        ({ t, alpha }) =>
+          `rgba(0, 0, 0, ${alpha}) calc(100% - var(--fade-size) * ${t.toFixed(3)})`,
+      );
+    return {
+      top: `linear-gradient(to bottom, ${fromStart.join(", ")})`,
+      bottom: `linear-gradient(to top, ${fromStart.join(", ")})`,
+      both: `linear-gradient(to bottom, ${[...fromStart, ...fromEnd].join(", ")})`,
+    };
+  })();
+
   // Attributes that change only how a loaded snippet is drawn — no re-fetch.
   // All but `spotlight` can also be set on an enclosing <snippet-provider>.
   const DISPLAY_ATTRIBUTES = ["no-header", "fade", "line-numbers", "spotlight"];
@@ -754,16 +781,22 @@
             border-radius: 0;
           }
 
+          .container.fade {
+            /* Wide enough to read as text running on past the edge, capped so a
+               short snippet isn't mostly fade. */
+            --fade-size: var(--snippet-fade-size, min(7em, 30%));
+          }
+
           .container.fade-both {
-            --fade-mask: linear-gradient(to bottom, transparent 0, #000 var(--snippet-fade-size, 3em), #000 calc(100% - var(--snippet-fade-size, 3em)), transparent 100%);
+            --fade-mask: ${FADE_MASKS.both};
           }
 
           .container.fade-top {
-            --fade-mask: linear-gradient(to bottom, transparent 0, #000 var(--snippet-fade-size, 3em));
+            --fade-mask: ${FADE_MASKS.top};
           }
 
           .container.fade-bottom {
-            --fade-mask: linear-gradient(to top, transparent 0, #000 var(--snippet-fade-size, 3em));
+            --fade-mask: ${FADE_MASKS.bottom};
           }
 
           .container.fade .code-wrapper {

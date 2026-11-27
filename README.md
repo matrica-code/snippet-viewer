@@ -182,7 +182,7 @@ Four attributes change how a snippet is drawn without re-fetching it:
   attribute wins, so `fade="none"` opts one viewer out of a provider's fade.
 
 Two CSS custom properties tune the look, set on the element or any ancestor:
-`--snippet-dim-opacity` (default `0.35`) and `--snippet-fade-size` (default `3em`).
+`--snippet-dim-opacity` (default `0.35`) and `--snippet-fade-size` (default `min(7em, 30%)`: 7em, but never more than 30% of the snippet's height).
 
 ## Snippet JSON Format
 

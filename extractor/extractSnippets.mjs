@@ -26,10 +26,14 @@
 //                                  -> mark the lines between as spotlit (in every
 //                                     enclosing snippet, or only in a and b); the
 //                                     viewer dims the rest
+//   // extract-code spotlight start:<spot> [a, b] / spotlight end:<spot> [a, b]
+//                                  -> same block, recorded under its own name
+//                                     <spot> instead of in the default spotlight
 //
-// Output: each `<name>@<basename>` maps to { code, lines, spotlight? } —
+// Output: each `<name>@<basename>` maps to { code, lines, spotlight?, spotlights? } —
 // `lines` gives each code line's source line number as [start, count] runs,
-// `spotlight` gives 1-based inclusive [from, to] ranges of code lines.
+// `spotlight` gives 1-based inclusive [from, to] ranges of code lines,
+// `spotlights` gives the same ranges per named spotlight.
 //
 //   In XML the same directives are written as comments: <!-- extract-code <name> -->
 //
@@ -251,6 +255,8 @@ function parseScope(text) {
 //   extract-code ignore end   [a, b] -> { kind: "ignore-end", names }    (block close)
 //   extract-code spotlight start [a, b] -> { kind: "spotlight-start", names }
 //   extract-code spotlight end   [a, b] -> { kind: "spotlight-end", names }
+//   extract-code spotlight start:<spot> [a, b] -> { kind: "spotlight-start", spot, names }
+//   extract-code spotlight end:<spot>   [a, b] -> { kind: "spotlight-end", spot, names }
 //   extract-code spotlight [a, b]       -> { kind: "spotlight", names } (unsupported; warned)
 function classifyMarker(commentText) {
   const after = (commentText.split(MARKER)[1] ?? "")
@@ -266,6 +272,15 @@ function classifyMarker(commentText) {
     if (sub === "start" || sub === "end") {
       return {
         kind: `${head}-${sub}`,
+        names: parseScope(subRest.join(" ")),
+      };
+    }
+    // `start:<spot>` / `end:<spot>` name the spotlight; `spot` may be empty.
+    const named = head === "spotlight" && /^(start|end):(.*)$/.exec(sub ?? "");
+    if (named) {
+      return {
+        kind: `spotlight-${named[1]}`,
+        spot: named[2],
         names: parseScope(subRest.join(" ")),
       };
     }
@@ -524,13 +539,19 @@ function spotlightRanges(lines, spots) {
 
 // The emitted value for one snippet: its code plus the metadata the viewer
 // uses for file-relative line numbers and spotlighting.
-function snippetEntry(lines, spots, trailingNewline = false) {
+function snippetEntry(lines, spots, trailingNewline = false, namedSpots = []) {
   const entry = {
     code: lines.map((l) => l.t).join("\n") + (trailingNewline ? "\n" : ""),
     lines: lineRuns(lines),
   };
   const spotlight = spotlightRanges(lines, spots);
   if (spotlight.length) entry.spotlight = spotlight;
+  // `namedSpots` is [spot, sourceRanges] pairs; a spot with no line in this
+  // snippet is left out.
+  const spotlights = namedSpots
+    .map(([spot, ranges]) => [spot, spotlightRanges(lines, ranges)])
+    .filter(([, ranges]) => ranges.length);
+  if (spotlights.length) entry.spotlights = Object.fromEntries(spotlights);
   return entry;
 }
 
@@ -665,11 +686,38 @@ function extractFromSource(source, ext, snippets, basename) {
   const lineStarts = lineStartsOf(source);
   const spotRanges = [];
   const openSpots = [];
+  // Named spotlights pair by name, apart from the unnamed stack, so a bare
+  // `spotlight end` never closes a named block.
+  const openNamedSpots = [];
   for (const m of markers) {
     if (m.kind === "spotlight") {
       console.warn(
         `warning: ${basename}: \`${MARKER} spotlight\` needs \`start\` or \`end\` — skipped`,
       );
+    } else if (m.spot === "") {
+      const sub = m.kind.slice("spotlight-".length);
+      console.warn(
+        `warning: ${basename}: \`${MARKER} spotlight ${sub}:\` needs a name after the colon — skipped`,
+      );
+    } else if (m.spot != null && m.kind === "spotlight-start") {
+      openNamedSpots.push(m);
+    } else if (m.spot != null && m.kind === "spotlight-end") {
+      const sameSpot = openNamedSpots.filter((o) => o.spot === m.spot);
+      const idx = matchOpenBlock(sameSpot, m.names);
+      if (idx < 0) {
+        console.warn(
+          `warning: ${basename}: \`${MARKER} spotlight end:${m.spot}\` with no open \`spotlight start:${m.spot}\` — skipped`,
+        );
+        continue;
+      }
+      const start = sameSpot[idx];
+      openNamedSpots.splice(openNamedSpots.indexOf(start), 1);
+      spotRanges.push({
+        from: lineAt(lineStarts, start.comment.startIndex),
+        to: lineAt(lineStarts, m.comment.endIndex),
+        names: start.names,
+        spot: start.spot,
+      });
     } else if (m.kind === "spotlight-start") {
       openSpots.push(m);
     } else if (m.kind === "spotlight-end") {
@@ -698,10 +746,38 @@ function extractFromSource(source, ext, snippets, basename) {
       names: start.names,
     });
   }
+  for (const start of openNamedSpots) {
+    console.warn(
+      `warning: ${basename}: unterminated \`${MARKER} spotlight start:${start.spot}\` — spotlighting to end of file`,
+    );
+    spotRanges.push({
+      from: lineAt(lineStarts, start.comment.startIndex),
+      to: lineStarts.length,
+      names: start.names,
+      spot: start.spot,
+    });
+  }
   const spotsFor = (name) =>
     spotRanges
-      .filter(({ names }) => names == null || names.has(name))
+      .filter(
+        ({ names, spot }) => spot == null && (names == null || names.has(name)),
+      )
       .map(({ from, to }) => [from, to]);
+  // [spot, sourceRanges] pairs for one snippet, spots in source order.
+  const namedSpotsFor = (name) => {
+    const bySpot = new Map();
+    const ordered = spotRanges
+      .filter(
+        ({ names, spot }) => spot != null && (names == null || names.has(name)),
+      )
+      .sort((a, b) => a.from - b.from);
+    for (const { from, to, spot } of ordered) {
+      const ranges = bySpot.get(spot) ?? [];
+      ranges.push([from, to]);
+      bySpot.set(spot, ranges);
+    }
+    return [...bySpot];
+  };
 
   // Pass 2: emit named snippets. Segments accumulate per key so a reused name
   // concatenates instead of the last marker winning.
@@ -747,7 +823,12 @@ function extractFromSource(source, ext, snippets, basename) {
       const whole = sliceLines(source, lineStarts, 0, source.length).filter(
         ({ t }) => !MARKER_LINE.test(t),
       );
-      snippets[key] = snippetEntry(trimEndLines(whole), spotsFor(name), true);
+      snippets[key] = snippetEntry(
+        trimEndLines(whole),
+        spotsFor(name),
+        true,
+        namedSpotsFor(name),
+      );
       continue;
     }
 
@@ -828,7 +909,7 @@ function extractFromSource(source, ext, snippets, basename) {
       if (joined.length) joined.push({ t: "", n: null, off: -1 });
       joined.push(...part);
     }
-    snippets[key] = snippetEntry(joined, spotsFor(name));
+    snippets[key] = snippetEntry(joined, spotsFor(name), false, namedSpotsFor(name));
   }
 
   return snippets;

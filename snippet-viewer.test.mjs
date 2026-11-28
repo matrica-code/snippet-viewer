@@ -260,3 +260,118 @@ test("renderRows marks spot/dim lines and separators", () => {
   const bare = renderRows(["a"], { labels: [1], spot: null, gutter: false });
   assert.doesNotMatch(bare, /class="ln"/);
 });
+
+// ---------------------------------------------------------------------------
+// Named spotlights: the `spotlight` attribute picks from the entry's
+// `spotlights` by name.
+// ---------------------------------------------------------------------------
+const NAMED_ENTRY = {
+  code: ["a", "b", "c", "d", "e", "f"].join("\n"),
+  lines: [[1, 6]],
+  spotlight: [[6, 6]],
+  spotlights: { "get-state": [[1, 2]], "set-power": [[4, 4]], 7: [[5, 5]] },
+};
+
+test("spotlightRanges: a name lights that named spotlight", () => {
+  const { spotlightRanges } = helpers();
+  assert.deepEqual(plain(spotlightRanges("get-state", NAMED_ENTRY)), [[1, 2]]);
+  assert.deepEqual(plain(spotlightRanges("  set-power ", NAMED_ENTRY)), [[4, 4]]);
+});
+
+test("spotlightRanges: several names light their union", () => {
+  const { spotlightRanges, spotlightSet } = helpers();
+  const ranges = spotlightRanges("get-state, set-power", NAMED_ENTRY);
+  assert.deepEqual([...spotlightSet(ranges)], [1, 2, 4]);
+});
+
+test("spotlightRanges: line ranges and none still work, with or without named spotlights", () => {
+  const { spotlightRanges, parseLineRanges } = helpers();
+  for (const text of ["3-5, 12", "5-3", "none", "OFF", " 2 "]) {
+    const expected = plain(parseLineRanges(text));
+    assert.deepEqual(plain(spotlightRanges(text, NAMED_ENTRY)), expected, text);
+    assert.deepEqual(plain(spotlightRanges(text, { code: "a" })), expected, text);
+  }
+});
+
+test("spotlightRanges: a token shaped like a line range is never a name", () => {
+  const { spotlightRanges } = helpers();
+  assert.deepEqual(plain(spotlightRanges("7", NAMED_ENTRY)), [[7, 7]]);
+});
+
+test("spotlightRanges: names and line ranges mix in one attribute", () => {
+  const { spotlightRanges, spotlightSet } = helpers();
+  const ranges = spotlightRanges("get-state, 5-6", NAMED_ENTRY);
+  assert.deepEqual([...spotlightSet(ranges)], [1, 2, 5, 6]);
+});
+
+test("spotlightRanges: a name the entry lacks contributes nothing", () => {
+  const { spotlightRanges, spotlightSet } = helpers();
+  assert.deepEqual(plain(spotlightRanges("missing", NAMED_ENTRY)), []);
+  assert.equal(spotlightSet(spotlightRanges("missing", NAMED_ENTRY)), null);
+  assert.deepEqual(plain(spotlightRanges("missing, set-power", NAMED_ENTRY)), [[4, 4]]);
+  assert.deepEqual(plain(spotlightRanges("get-state", { code: "a" })), []);
+  assert.deepEqual(plain(spotlightRanges("constructor, toString", NAMED_ENTRY)), []);
+});
+
+// A viewer instance over fake shadow-DOM elements, with `entry` already loaded.
+function liveViewer(entry) {
+  const { SnippetViewer } = loadViewer({ arrival: identity }).ctx;
+  const attributes = new Map();
+  const element = () => ({
+    style: { setProperty() {} },
+    classList: { toggle() {} },
+    innerHTML: "",
+  });
+  const viewer = Object.create(SnippetViewer.prototype);
+  Object.assign(viewer, {
+    _rendered: true,
+    _entry: entry,
+    _paintToken: 0,
+    _els: { container: element(), filename: element(), code: element(), pre: element(), copyButton: element() },
+    hasAttribute: (name) => attributes.has(name),
+    getAttribute: (name) => (attributes.has(name) ? attributes.get(name) : null),
+    closest: () => null,
+  });
+  attributes.set("snippet", "device@Device.ts");
+  const setAttribute = (name, value) => {
+    const old = viewer.getAttribute(name);
+    if (value == null) attributes.delete(name);
+    else attributes.set(name, value);
+    viewer.attributeChangedCallback(name, old, value);
+  };
+  const spotLines = () =>
+    (viewer._els.code.innerHTML.match(/<span class="line[^"]*">/g) || [])
+      .map((row, i) => (row.includes(" spot") ? i + 1 : null))
+      .filter(Boolean);
+  return { viewer, setAttribute, spotLines };
+}
+
+test("viewer: without the attribute the entry's default spotlight shows", () => {
+  const { viewer, spotLines } = liveViewer(NAMED_ENTRY);
+  viewer.refreshDisplay();
+  assert.deepEqual(spotLines(), [6]);
+});
+
+test("viewer: changing the spotlight attribute on a live element moves the lit lines", () => {
+  const { viewer, setAttribute, spotLines } = liveViewer(NAMED_ENTRY);
+  viewer.refreshDisplay();
+
+  setAttribute("spotlight", "get-state");
+  assert.deepEqual(spotLines(), [1, 2]);
+
+  setAttribute("spotlight", "set-power");
+  assert.deepEqual(spotLines(), [4]);
+
+  setAttribute("spotlight", "get-state, set-power");
+  assert.deepEqual(spotLines(), [1, 2, 4]);
+
+  setAttribute("spotlight", "2-3");
+  assert.deepEqual(spotLines(), [2, 3]);
+
+  setAttribute("spotlight", "none");
+  assert.deepEqual(spotLines(), []);
+  assert.doesNotMatch(viewer._els.code.innerHTML, /dim/);
+
+  setAttribute("spotlight", null);
+  assert.deepEqual(spotLines(), [6]);
+});

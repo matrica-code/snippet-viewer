@@ -165,6 +165,9 @@ Four attributes change how a snippet is drawn without re-fetching it:
 
 <!-- Spotlight lines 3-5 and 12; the rest is dimmed. Overrides the extractor's spotlight. -->
 <snippet-viewer snippet="wiring@AutosaveService.java" spotlight="3-5, 12"></snippet-viewer>
+
+<!-- Spotlight by name: light one or several of the snippet's named spotlights. -->
+<snippet-viewer snippet="dispenser@Dispenser.ts" spotlight="get-state, set-power"></snippet-viewer>
 ```
 
 - **`line-numbers`**: `snippet` (default) numbers the snippet 1..n. `file` uses
@@ -176,7 +179,22 @@ Four attributes change how a snippet is drawn without re-fetching it:
 - **`spotlight`**: the extractor writes spotlight ranges from
   `extract-code spotlight start` / `end` markers (see the
   [extractor docs](extractor/README.md#spotlight)). The attribute replaces them
-  for one viewer; `spotlight="none"` turns them off.
+  for one viewer; `spotlight="none"` turns them off. Its value is a
+  comma-separated list, and the lit lines are the union of its tokens:
+  - A token shaped like a line or a line range (`12`, `3-5`) is always line
+    numbers of the snippet.
+  - Any other token is the name of one of the snippet's
+    [named spotlights](extractor/README.md#named-spotlights):
+    `spotlight="get-state"`, `spotlight="get-state, set-power"`.
+  - Names and line ranges can be mixed: `spotlight="get-state, 12"`.
+  - A name the snippet does not have is skipped without a message, as a
+    malformed line range is. If no token resolves, nothing is dimmed.
+  - `none` or `off` as the whole value switches spotlighting off, so a spotlight
+    with one of those names, or with a name shaped like a line range, cannot be
+    selected by name.
+
+  Changing the attribute on a live element redraws the lit lines without
+  re-fetching.
 - `no-header`, `fade` and `line-numbers` can also be set on a
   `<snippet-provider>` to apply to every viewer inside it. A viewer's own
   attribute wins, so `fade="none"` opts one viewer out of a provider's fade.
@@ -195,7 +213,8 @@ extractor writes:
   "wiring@AutosaveService.java": {
     "code": "public class AutosaveService {\n  ...",
     "lines": [[14, 2], [17, 1], [19, 3]],
-    "spotlight": [[3, 3], [7, 9]]
+    "spotlight": [[3, 3], [7, 9]],
+    "spotlights": { "get-state": [[2, 4]], "set-power": [[6, 8]] }
   }
 }
 ```
@@ -205,6 +224,8 @@ extractor writes:
   segments.
 - `spotlight` (optional): 1-based, inclusive `[from, to]` ranges of the
   snippet's own lines.
+- `spotlights` (optional): the same kind of ranges per named spotlight, picked
+  with `spotlight="<name>"`.
 
 ## Snippet Key Format
 
@@ -233,7 +254,7 @@ Examples:
 | `no-header`    | Hide the filename bar; the copy button floats in the corner           |
 | `fade`         | Fade the edges: bare or `both`, `top`, `bottom`, or `none`. Implies `no-header` |
 | `line-numbers` | `snippet` (default), `file`, or `none`                                 |
-| `spotlight`    | Line ranges to spotlight (`3-5, 12`), or `none`; overrides the extractor's |
+| `spotlight`    | Line ranges (`3-5, 12`) and/or named spotlights (`get-state, set-power`) to spotlight, or `none`; overrides the extractor's |
 
 ### `<snippet-provider>`
 

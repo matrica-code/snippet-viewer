@@ -1582,3 +1582,417 @@ test("spotlight: an end with no start and a bare `spotlight` are warned and skip
   assert.equal(entries["fn@Fixture.ts"].spotlight, undefined);
   assert.equal(warnings.length, 2);
 });
+
+// ---------------------------------------------------------------------------
+// Named spotlights: `spotlight start:<spot>` / `spotlight end:<spot>` record a
+// block under its own name in `spotlights`, apart from the default `spotlight`.
+// ---------------------------------------------------------------------------
+function withWarnings(fn) {
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (msg) => warnings.push(msg);
+  try {
+    return { result: fn(), warnings };
+  } finally {
+    console.warn = origWarn;
+  }
+}
+
+const NAMED_SPOT_CLASS = [
+  `// extract-code device`,                       // 1
+  `class Device {`,                               // 2
+  `  // extract-code spotlight start:get-state`,  // 3
+  `  getState() {`,                               // 4
+  `    return this.state;`,                       // 5
+  `  }`,                                          // 6
+  `  // extract-code spotlight end:get-state`,    // 7
+  ``,                                             // 8
+  `  // extract-code spotlight start:set-power`,  // 9
+  `  setPower(on: boolean) {`,                    // 10
+  `    this.power = on;`,                         // 11
+  `  }`,                                          // 12
+  `  // extract-code spotlight end:set-power`,    // 13
+  `}`,                                            // 14
+  ``,
+].join("\n");
+
+test("named spotlight: each name gets its own ranges in `spotlights`", () => {
+  const entry = onlyEntry(NAMED_SPOT_CLASS, ".ts");
+  assert.equal(
+    entry.code,
+    [
+      `class Device {`,
+      `  getState() {`,
+      `    return this.state;`,
+      `  }`,
+      ``,
+      `  setPower(on: boolean) {`,
+      `    this.power = on;`,
+      `  }`,
+      `}`,
+    ].join("\n"),
+  );
+  assert.deepEqual(entry.spotlights, { "get-state": [[2, 4]], "set-power": [[6, 8]] });
+  assert.deepEqual(Object.keys(entry.spotlights), ["get-state", "set-power"]);
+  assert.equal(entry.spotlight, undefined, "named blocks stay out of the default spotlight");
+  assert.doesNotMatch(entry.code, /spotlight/);
+});
+
+test("named spotlight: `spotlights` is absent without a named block", () => {
+  const entry = onlyEntry(SPOT_CLASS, ".ts");
+  assert.deepEqual(entry.spotlight, [[2, 2], [5, 7]]);
+  assert.equal("spotlights" in entry, false);
+});
+
+test("named spotlight: named and unnamed blocks land in separate fields", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight start`,
+    `  a();`,
+    `  // extract-code spotlight end`,
+    `  // extract-code spotlight start:second`,
+    `  b();`,
+    `  // extract-code spotlight end:second`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.deepEqual(entry.spotlight, [[2, 2]]);
+  assert.deepEqual(entry.spotlights, { second: [[3, 3]] });
+});
+
+test("named spotlight: no list lights every enclosing snippet; a list filters snippets", () => {
+  const src = [
+    `// extract-code a`,
+    `// extract-code b`,
+    `// extract-code c`,
+    `function f() {`,
+    `  // extract-code spotlight start:everywhere`,
+    `  one();`,
+    `  // extract-code spotlight end:everywhere`,
+    `  // extract-code spotlight start:picked a, c`,
+    `  two();`,
+    `  // extract-code spotlight end:picked a, c`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entries = extractEntries(src, ".ts");
+  const both = { everywhere: [[2, 2]], picked: [[3, 3]] };
+  assert.deepEqual(entries["a@Fixture.ts"].spotlights, both);
+  assert.deepEqual(entries["b@Fixture.ts"].spotlights, { everywhere: [[2, 2]] });
+  assert.deepEqual(entries["c@Fixture.ts"].spotlights, both);
+});
+
+test("named spotlight: `end:<spot>` closes its own name, so blocks may overlap", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight start:first`,
+    `  a();`,
+    `  // extract-code spotlight start:second`,
+    `  b();`,
+    `  // extract-code spotlight end:first`,
+    `  c();`,
+    `  // extract-code spotlight end:second`,
+    `  d();`,
+    `}`,
+    ``,
+  ].join("\n");
+  const { result, warnings } = withWarnings(() => onlyEntry(src, ".ts"));
+  assert.deepEqual(result.spotlights, { first: [[2, 3]], second: [[3, 4]] });
+  assert.deepEqual(warnings, []);
+});
+
+test("named spotlight: blocks may nest", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight start:outer`,
+    `  a();`,
+    `  // extract-code spotlight start:inner`,
+    `  b();`,
+    `  // extract-code spotlight end:inner`,
+    `  c();`,
+    `  // extract-code spotlight end:outer`,
+    `  d();`,
+    `}`,
+    ``,
+  ].join("\n");
+  const { result, warnings } = withWarnings(() => onlyEntry(src, ".ts"));
+  assert.deepEqual(result.spotlights, { outer: [[2, 4]], inner: [[3, 3]] });
+  assert.deepEqual(warnings, []);
+});
+
+test("named spotlight: a bare `spotlight end` closes an unnamed block, never a named one", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight start`,
+    `  a();`,
+    `  // extract-code spotlight start:named`,
+    `  b();`,
+    `  // extract-code spotlight end`,
+    `  c();`,
+    `  // extract-code spotlight end:named`,
+    `  d();`,
+    `}`,
+    ``,
+  ].join("\n");
+  const { result, warnings } = withWarnings(() => onlyEntry(src, ".ts"));
+  assert.deepEqual(result.spotlight, [[2, 3]]);
+  assert.deepEqual(result.spotlights, { named: [[3, 4]] });
+  assert.deepEqual(warnings, []);
+});
+
+test("named spotlight: a bare `spotlight end` with only a named block open is warned and skipped", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight start:named`,
+    `  a();`,
+    `  // extract-code spotlight end`,
+    `  b();`,
+    `  // extract-code spotlight end:named`,
+    `}`,
+    ``,
+  ].join("\n");
+  const { result, warnings } = withWarnings(() => onlyEntry(src, ".ts"));
+  assert.deepEqual(result.spotlights, { named: [[2, 3]] });
+  assert.equal(result.spotlight, undefined);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /`extract-code spotlight end` with no open `spotlight start`/);
+});
+
+test("named spotlight: a reused name is one spotlight with several ranges", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight start:calls`,
+    `  a();`,
+    `  // extract-code spotlight end:calls`,
+    `  b();`,
+    `  // extract-code spotlight start:calls`,
+    `  c();`,
+    `  // extract-code spotlight end:calls`,
+    `}`,
+    ``,
+  ].join("\n");
+  assert.deepEqual(onlyEntry(src, ".ts").spotlights, { calls: [[2, 2], [4, 4]] });
+});
+
+test("named spotlight: a reused name spans additive segments", () => {
+  const src = [
+    `// extract-code parts`,
+    `// extract-code spotlight start:both`,
+    `const a = 1;`,
+    `// extract-code spotlight end:both`,
+    `// extract-code end parts`,
+    `const skipped = 0;`,
+    `// extract-code parts`,
+    `function f() {`,
+    `  // extract-code spotlight start:both`,
+    `  g();`,
+    `  // extract-code spotlight end:both`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, [`const a = 1;`, ``, `function f() {`, `  g();`, `}`].join("\n"));
+  assert.deepEqual(entry.spotlights, { both: [[1, 1], [4, 4]] });
+});
+
+test("named spotlight: ranges follow the output when ignored lines precede them", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code ignore start`,
+    `  hidden();`,
+    `  // extract-code ignore end`,
+    `  // extract-code spotlight start:shown`,
+    `  shown();`,
+    `  // extract-code spotlight end:shown`,
+    `  tail();`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, [`function f() {`, `  shown();`, `  tail();`, `}`].join("\n"));
+  assert.deepEqual(entry.spotlights, { shown: [[2, 2]] });
+});
+
+test("named spotlight: ranges are lines of the re-indented code", () => {
+  const src = [
+    `class Outer {`,
+    `  // extract-code method`,
+    `  run() {`,
+    `    // extract-code spotlight start:body`,
+    `    work();`,
+    `    // extract-code spotlight end:body`,
+    `  }`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, [`run() {`, `  work();`, `}`].join("\n"));
+  assert.deepEqual(entry.spotlights, { body: [[2, 2]] });
+});
+
+test("named spotlight: a block outside a snippet adds nothing to it", () => {
+  const src = [
+    `// extract-code spotlight start:elsewhere`,
+    `const before = 0;`,
+    `// extract-code spotlight end:elsewhere`,
+    `// extract-code fn`,
+    `function f() {}`,
+    ``,
+  ].join("\n");
+  assert.equal("spotlights" in onlyEntry(src, ".ts"), false);
+});
+
+test("named spotlight: an unterminated start runs to the end of the snippet, with a warning", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  a();`,
+    `  // extract-code spotlight start:rest`,
+    `  b();`,
+    `}`,
+    ``,
+  ].join("\n");
+  const { result, warnings } = withWarnings(() => onlyEntry(src, ".ts"));
+  assert.deepEqual(result.spotlights, { rest: [[3, 4]] });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /unterminated `extract-code spotlight start:rest`/);
+});
+
+test("named spotlight: an end with no open start of that name is warned and skipped", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight start:one`,
+    `  a();`,
+    `  // extract-code spotlight end:two`,
+    `  b();`,
+    `  // extract-code spotlight end:one`,
+    `}`,
+    ``,
+  ].join("\n");
+  const { result, warnings } = withWarnings(() => extractEntries(src, ".ts"));
+  assert.deepEqual(Object.keys(result), ["fn@Fixture.ts"]);
+  assert.deepEqual(result["fn@Fixture.ts"].spotlights, { one: [[2, 3]] });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /`extract-code spotlight end:two` with no open `spotlight start:two`/);
+});
+
+test("named spotlight: an empty name is warned and skipped", () => {
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    `  // extract-code spotlight start:`,
+    `  a();`,
+    `  // extract-code spotlight end:`,
+    `}`,
+    ``,
+  ].join("\n");
+  const { result, warnings } = withWarnings(() => extractEntries(src, ".ts"));
+  assert.deepEqual(Object.keys(result), ["fn@Fixture.ts"]);
+  assert.equal(result["fn@Fixture.ts"].spotlight, undefined);
+  assert.equal("spotlights" in result["fn@Fixture.ts"], false);
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /`extract-code spotlight start:` needs a name after the colon/);
+  assert.match(warnings[1], /`extract-code spotlight end:` needs a name after the colon/);
+});
+
+test("named spotlight: directive words are accepted as spotlight names", () => {
+  const names = ["start", "end", "ignore", "spotlight"];
+  const src = [
+    `// extract-code fn`,
+    `function f() {`,
+    ...names.flatMap((n, i) => [
+      `  // extract-code spotlight start:${n}`,
+      `  call${i}();`,
+      `  // extract-code spotlight end:${n}`,
+    ]),
+    `}`,
+    ``,
+  ].join("\n");
+  const { result, warnings } = withWarnings(() => extractEntries(src, ".ts"));
+  assert.deepEqual(Object.keys(result), ["fn@Fixture.ts"]);
+  assert.deepEqual(result["fn@Fixture.ts"].spotlights, {
+    start: [[2, 2]],
+    end: [[3, 3]],
+    ignore: [[4, 4]],
+    spotlight: [[5, 5]],
+  });
+  assert.deepEqual(warnings, []);
+});
+
+test("named spotlight: Java line and block comment forms", () => {
+  const src = [
+    `// extract-code svc`,
+    `public class Service {`,
+    `    // extract-code spotlight start:field`,
+    `    private int count;`,
+    `    // extract-code spotlight end:field`,
+    `    /* extract-code spotlight start:method svc */`,
+    `    public void run() {}`,
+    `    /* extract-code spotlight end:method svc */`,
+    `}`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".java");
+  assert.deepEqual(entry.spotlights, { field: [[2, 2]], method: [[3, 3]] });
+  assert.doesNotMatch(entry.code, /spotlight/);
+});
+
+test("named spotlight: C and C++ comment forms", () => {
+  const src = [
+    `// extract-code loop`,
+    `void loop() {`,
+    `  // extract-code spotlight start:read`,
+    `  int v = read();`,
+    `  // extract-code spotlight end:read`,
+    `  /* extract-code spotlight start:write */`,
+    `  write(v);`,
+    `  /* extract-code spotlight end:write */`,
+    `}`,
+    ``,
+  ].join("\n");
+  for (const ext of [".c", ".cpp", ".ino"]) {
+    assert.deepEqual(onlyEntry(src, ext).spotlights, { read: [[2, 2]], write: [[3, 3]] }, ext);
+  }
+});
+
+test("named spotlight: XML comment form", () => {
+  const src = [
+    `<!-- extract-code deps -->`,
+    `<dependencies>`,
+    `  <!-- extract-code spotlight start:core -->`,
+    `  <dependency>core</dependency>`,
+    `  <!-- extract-code spotlight end:core -->`,
+    `  <!-- extract-code spotlight start:extra deps -->`,
+    `  <dependency>extra</dependency>`,
+    `  <!-- extract-code spotlight end:extra deps -->`,
+    `</dependencies>`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".xml");
+  assert.deepEqual(entry.spotlights, { core: [[2, 2]], extra: [[3, 3]] });
+  assert.doesNotMatch(entry.code, /spotlight/);
+});
+
+test("named spotlight: whole-file snippets carry them", () => {
+  const src = [
+    `// extract-code file`,
+    `import { a } from "./a";`,
+    ``,
+    `// extract-code spotlight start:call`,
+    `a();`,
+    `// extract-code spotlight end:call`,
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".ts");
+  assert.equal(entry.code, `import { a } from "./a";\n\na();\n`);
+  assert.deepEqual(entry.spotlights, { call: [[3, 3]] });
+});

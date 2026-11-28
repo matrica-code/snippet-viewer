@@ -372,7 +372,8 @@
   // ---------------------------------------------------------------------------
 
   // A snippets.json value is either the code string (older files) or the
-  // extractor's { code, lines, spotlight } entry. Anything else is unusable.
+  // extractor's { code, lines, spotlight, spotlights } entry. Anything else is
+  // unusable.
   function normalizeEntry(value) {
     if (typeof value === "string") return { code: value };
     if (value && typeof value.code === "string") return value;
@@ -439,6 +440,24 @@
       const from = Number(m[1]);
       const to = m[2] ? Number(m[2]) : from;
       ranges.push([Math.min(from, to), Math.max(from, to)]);
+    }
+    return ranges;
+  }
+
+  // Resolve a spotlight attribute against an entry. Each comma-separated token
+  // shaped like a line range (`3`, `3-5`) is one; any other token names one of
+  // the entry's `spotlights`. A name the entry lacks contributes nothing.
+  function spotlightRanges(text, entry) {
+    if (/^\s*(none|off)\s*$/i.test(text)) return [];
+    const named = (entry && entry.spotlights) || {};
+    const ranges = [];
+    for (const part of text.split(",")) {
+      const token = part.trim();
+      const lines = parseLineRanges(token);
+      if (lines.length) ranges.push(...lines);
+      else if (Object.prototype.hasOwnProperty.call(named, token) && Array.isArray(named[token])) {
+        ranges.push(...named[token]);
+      }
     }
     return ranges;
   }
@@ -585,11 +604,12 @@
       return v === "file" || v === "none" ? v : "snippet";
     }
 
-    // Spotlit line ranges: the viewer's `spotlight` attribute overrides the
-    // extractor's; `spotlight="none"` turns it off.
+    // Spotlit line ranges: the viewer's `spotlight` attribute (line ranges,
+    // names from the entry's `spotlights`, or both) overrides the extractor's
+    // default; `spotlight="none"` turns it off.
     _spotlightFor(entry) {
       if (this.hasAttribute("spotlight")) {
-        return parseLineRanges(this.getAttribute("spotlight"));
+        return spotlightRanges(this.getAttribute("spotlight"), entry);
       }
       return entry.spotlight;
     }
@@ -1136,6 +1156,7 @@
   global.SnippetViewer.splitHighlightedLines = splitHighlightedLines;
   global.SnippetViewer.lineLabels = lineLabels;
   global.SnippetViewer.parseLineRanges = parseLineRanges;
+  global.SnippetViewer.spotlightRanges = spotlightRanges;
   global.SnippetViewer.spotlightSet = spotlightSet;
   global.SnippetViewer.renderRows = renderRows;
   global.SnippetViewer.languageMap = languageMap;

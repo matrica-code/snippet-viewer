@@ -19,6 +19,8 @@ registered — see [Developing the extractor](#developing-the-extractor)).
 // extract-code ignore end   //   ...(both accept the same `a, b` scope list)
 // extract-code spotlight start [a, b] // emphasize lines up to the matching
 // extract-code spotlight end   [a, b] //   `spotlight end` (see Spotlight)
+// extract-code spotlight start:<spot> [a, b] // the same block, as the named
+// extract-code spotlight end:<spot>   [a, b] //   spotlight <spot> (see Named spotlights)
 ```
 
 `end`, `ignore` and `spotlight` are directives, so they can't be used as snippet
@@ -263,6 +265,72 @@ class, spotlights the timer call.
 A page can override or switch off a snippet's spotlight with the viewer's
 `spotlight` attribute.
 
+#### Named spotlights
+
+`spotlight start:<spot>` / `spotlight end:<spot>` give a block its own name.
+One snippet can then carry several spotlights, and the page picks which to
+light: the same code, with the light in a different place each time.
+
+```ts
+// extract-code dispenser
+export class Dispenser {
+  // extract-code spotlight start:get-state
+  getState(): DispenserState {
+    return this.state;
+  }
+  // extract-code spotlight end:get-state
+
+  // extract-code spotlight start:set-power
+  setPower(on: boolean): void {
+    this.state = { ...this.state, on };
+  }
+  // extract-code spotlight end:set-power
+
+  // extract-code spotlight start:pour
+  pour(ml: number): void {
+    this.valve.open(ml);
+  }
+  // extract-code spotlight end:pour
+}
+```
+
+That is one snippet, `dispenser@Dispenser.ts`, with three named spotlights:
+
+```json
+{
+  "dispenser@Dispenser.ts": {
+    "code": "export class Dispenser {\n  getState(): DispenserState {\n    return this.state;\n  }\n\n  setPower(on: boolean): void {\n    this.state = { ...this.state, on };\n  }\n\n  pour(ml: number): void {\n    this.valve.open(ml);\n  }\n}",
+    "lines": [[2, 1], [4, 3], [8, 1], [10, 3], [14, 1], [16, 3], [20, 1]],
+    "spotlights": {
+      "get-state": [[2, 4]],
+      "set-power": [[6, 8]],
+      "pour": [[10, 12]]
+    }
+  }
+}
+```
+
+A viewer lights one or several by name: `spotlight="get-state"`,
+`spotlight="get-state, set-power"`.
+
+- The name is the text between the colon and the next space. The list after it
+  is still the snippet filter: `spotlight start:pour` applies in every snippet
+  that contains the block, `spotlight start:pour a, b` only in `a` and `b`.
+- `end:<spot>` closes the open `start:<spot>` of the same name, so named
+  spotlights may overlap or nest. A bare `spotlight end` only ever closes an
+  unnamed block.
+- Reusing a name on several blocks is additive: one spotlight with several
+  ranges, across additive segments too.
+- Named blocks go to `spotlights` only. `spotlight` holds the unnamed blocks, and
+  is what a viewer shows when it names none.
+- Any non-empty name is accepted, `start`, `end`, `ignore` and `spotlight`
+  included: the colon already says the word is a name. The viewer cannot select
+  a name that contains a comma, is shaped like a line range (`7`, `3-5`), or is
+  `none` or `off`.
+- An unterminated `start:<spot>` runs to the end of the file, with a warning. An
+  `end:<spot>` with no open start of that name, or an empty name (`start:`), is
+  warned about and skipped.
+
 ## Output
 
 `snippets.json` maps each `name@file` key to an entry:
@@ -285,6 +353,9 @@ A page can override or switch off a snippet's spotlight with the viewer's
   `line-numbers="file"`.
 - `spotlight` (only when the snippet has one): 1-based, inclusive `[from, to]`
   ranges of lines in `code`.
+- `spotlights` (only when the snippet has a
+  [named spotlight](#named-spotlights)): the same kind of ranges, keyed by
+  spotlight name.
 
 The viewer also accepts a bare code string as a value, so a `snippets.json`
 written by an older extractor keeps rendering.

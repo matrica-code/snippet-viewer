@@ -465,9 +465,10 @@ function sliceLines(source, starts, from, to) {
 // A whole line that is itself an extract-code marker directive. A marker is a
 // tool instruction, not documentation — such lines are dropped from every
 // snippet, including when a container snippet encloses a member's marker (e.g.
-// a class snippet that wraps its method markers).
+// a class snippet that wraps its method markers). Between JSX elements a comment
+// is written `{/* … */}`, so that form is a marker line too.
 const MARKER_LINE = new RegExp(
-  String.raw`^[ \t]*(?:\/\/|\/\*|<!--)[ \t]*${MARKER}\b`,
+  String.raw`^[ \t]*(?:\/\/|\{?\/\*|<!--)[ \t]*${MARKER}\b`,
 );
 const BLANK_LINE = /^[ \t]*$/;
 

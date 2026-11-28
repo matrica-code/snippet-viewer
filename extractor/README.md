@@ -26,6 +26,9 @@ registered — see [Developing the extractor](#developing-the-extractor)).
 `end`, `ignore` and `spotlight` are directives, so they can't be used as snippet
 names.
 
+Between JSX elements a line comment is text, so write an `ignore` or `spotlight`
+directive there as a JSX comment, `{/* extract-code spotlight start:title */}`.
+
 Reusing one `<name>` on several markers in a file is **additive** — the pieces
 concatenate into a single snippet. See [Additive snippets](#additive-snippets).
 

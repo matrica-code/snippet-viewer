@@ -1638,6 +1638,38 @@ test("named spotlight: each name gets its own ranges in `spotlights`", () => {
   assert.doesNotMatch(entry.code, /spotlight/);
 });
 
+test("named spotlight: a `{/* … */}` marker between JSX elements is read and dropped", () => {
+  const src = [
+    `// extract-code card`,                              // 1
+    `export function Card() {`,                          // 2
+    `  return (`,                                        // 3
+    `    <div>`,                                         // 4
+    `      {/* extract-code spotlight start:title */}`,  // 5
+    `      <h2>Title</h2>`,                              // 6
+    `      {/* extract-code spotlight end:title */}`,    // 7
+    `      <button>Go</button>`,                         // 8
+    `    </div>`,                                        // 9
+    `  );`,                                              // 10
+    `}`,                                                 // 11
+    ``,
+  ].join("\n");
+  const entry = onlyEntry(src, ".tsx");
+  assert.equal(
+    entry.code,
+    [
+      `export function Card() {`,
+      `  return (`,
+      `    <div>`,
+      `      <h2>Title</h2>`,
+      `      <button>Go</button>`,
+      `    </div>`,
+      `  );`,
+      `}`,
+    ].join("\n"),
+  );
+  assert.deepEqual(entry.spotlights, { title: [[4, 4]] });
+});
+
 test("named spotlight: `spotlights` is absent without a named block", () => {
   const entry = onlyEntry(SPOT_CLASS, ".ts");
   assert.deepEqual(entry.spotlight, [[2, 2], [5, 7]]);
